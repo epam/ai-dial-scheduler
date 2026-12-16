@@ -170,6 +170,14 @@ class TestPostSchedule:
         assert response.status_code == 422
         mock_service.create.assert_not_awaited()
 
+    @pytest.mark.parametrize("display_name", ["a\tb", "a" * 257])
+    def test_create_invalid_display_name_returns_422(self, client, mock_service, display_name):
+        response = client.post("/v1/schedules/", json={**VALID_REQUEST, "display_name": display_name})
+
+        assert response.status_code == 422
+        assert "display_name" in response.text
+        mock_service.create.assert_not_awaited()
+
     def test_create_registration_failure_returns_502(self, client, mock_service):
         mock_service.create.side_effect = JobRegistrationError("scheduler error")
         response = client.post("/v1/schedules/", json=VALID_REQUEST)
@@ -236,6 +244,14 @@ class TestPutSchedule:
         bad_request = {k: v for k, v in VALID_REQUEST.items() if k != "service_id"}
         response = client.put("/v1/schedules/test-uuid", json=bad_request)
         assert response.status_code == 422
+        mock_service.update.assert_not_awaited()
+
+    @pytest.mark.parametrize("display_name", ["a\tb", "a" * 257])
+    def test_update_invalid_display_name_returns_422(self, client, mock_service, display_name):
+        response = client.put("/v1/schedules/test-uuid", json={**VALID_REQUEST, "display_name": display_name})
+
+        assert response.status_code == 422
+        assert "display_name" in response.text
         mock_service.update.assert_not_awaited()
 
     def test_update_passes_resolved_user_id_to_service(self, client, mock_service):

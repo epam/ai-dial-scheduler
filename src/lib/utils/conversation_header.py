@@ -13,8 +13,8 @@ def encode_header_value(value: str) -> str:
     httpx encodes header values as ASCII, so a non-ASCII character (e.g. a Cyrillic schedule name)
     would raise and fail the run, and control characters are rejected as invalid header bytes. Each
     character outside printable ASCII is therefore replaced by the percent-encoding of its UTF-8
-    bytes. Printable ASCII, including space, ``/`` and ``%``, is kept: conversation name parts
-    already escape ``%``, ``/`` and ``\\``, so a literal ``%`` is unambiguous and an ASCII
+    bytes. Printable ASCII, including space, ``/`` and ``%``, is kept: a conversation name never
+    contains ``%`` (the title rule replaces it), so a literal ``%`` is unambiguous and an ASCII
     conversation id is sent byte for byte as stored.
 
     Args:

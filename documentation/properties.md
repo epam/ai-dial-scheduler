@@ -50,11 +50,11 @@ occur; it is not enforced by the database.
 - `create_conversation` — type: bool, defaults to `false`. Only allowed for `target_type`
   `chat_completion`; setting it `true` for `responses`/`rest`/`sse` is rejected with a validation error. When
   `true`, a successful run's prompt and assembled response are saved as a DIAL conversation under
-  the run owner's storage bucket, titled after the schedule's `display_name`. The conversation's
+  the run owner's storage bucket, titled after the schedule's `display_name` (see the title rule below). The conversation's
   location is resolved once before the run (bounded to 10 seconds), and every attempt sends its id as
   `X-CONVERSATION-ID` (percent-encoded outside printable ASCII), so the run call and the saved
   conversation share one DIAL session. The header goes to the schedule's `url` whatever it points at,
-  so a non-DIAL target receives the owner's bucket id and the `display_name`. If the location cannot
+  so a non-DIAL target receives the owner's bucket id and the conversation title. If the location cannot
   be resolved (e.g. the bucket lookup fails or times out), the header is omitted and the conversation
   is not saved for that run; if only the encoded id exceeds 4096 bytes, the header is omitted but the
   conversation is still saved. Failure to create the conversation is
@@ -63,9 +63,21 @@ occur; it is not enforced by the database.
   creating a schedule opt in unless the caller asked for runs not to be saved.
   Each successful run gets its own conversation; runs never share or extend one. The conversation
   holds the schedule's `payload.messages` followed by that run's assistant response only. It is
-  stored at `{bucket}/.scheduler/{schedule_id}/[{deployment folders}/]{deployment}__{display_name}__{run_id}`,
+  stored at `{bucket}/.scheduler/{schedule_id}/[{deployment folders}/]{deployment}__{title}__{run_id}`,
   so all conversations of one schedule sit in the same folder, carry the same title, and differ
   only by the `run_id` in their path. See [Run isolation](#run-isolation).
+
+  The **title** is the schedule's `display_name` made safe with DIAL Chat's own rule for conversation
+  names, so DIAL Core stores the conversation and DIAL Chat can open and share it: every character
+  DIAL Chat forbids in names — `: ; , = / \ { } % & "`, control characters and Unicode direction
+  marks — becomes a space; the result is trimmed, cut on a character boundary so the whole file name
+  fits 218 UTF-8 bytes (the limit of DIAL Core's file-system storage), and stripped of trailing dots
+  and then trailing whitespace. A name with nothing usable left (`{}`, `..`) gets the title
+  `Scheduled task`. Examples: `Report / Q4` → `Report   Q4`, `Sales: weekly {draft}` →
+  `Sales  weekly  draft`. The title is also the conversation's stored name; the schedule's own
+  `display_name` is never changed. In the `{deployment}` part only `/ \ % { } "`, control characters
+  and direction marks are replaced, by `_` (real deployment ids contain none). Conversations saved
+  before this rule keep their paths.
 - `timeout` — type: nullable number, seconds, must be positive. The absolute ceiling on a single
   attempt, measured from the moment the request is built. It never resets while the attempt runs,
   so it is sized as a backstop against a run that never ends rather than as a routine bound. When

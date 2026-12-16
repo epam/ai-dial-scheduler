@@ -1690,9 +1690,9 @@ class TestConversationIdHeaderValue:
         from src.lib.constants import MAX_CONVERSATION_ID_HEADER_BYTES
         from src.worker.jobs import execute_run
 
-        # Each Cyrillic character encodes to six header bytes.
+        # The file name is bounded (044), but the deployment id's folder segments are not.
         long_location = CONV_LOCATION.model_copy(
-            update={"display_name": "Щ" * (MAX_CONVERSATION_ID_HEADER_BYTES // 6 + 1)}
+            update={"deployment_id": f"applications/{'b' * MAX_CONVERSATION_ID_HEADER_BYTES}/app"}
         )
         conversation_mocks.resolve.side_effect = None
         conversation_mocks.resolve.return_value = long_location

@@ -6,7 +6,12 @@ from pydantic import SecretStr
 import pytest
 import structlog.testing
 
-from src.lib.constants import CONVERSATION_ID_PREFIX, CONVERSATION_NAME_SEPARATOR
+from src.lib.constants import (
+    CONVERSATION_FILE_NAME_MAX_BYTES,
+    CONVERSATION_ID_PREFIX,
+    CONVERSATION_NAME_SEPARATOR,
+    CONVERSATION_TITLE_FALLBACK,
+)
 from src.lib.db.enums import TargetType
 from src.lib.exceptions.errors import ConversationCreationError
 from src.lib.schemas.conversation import (
@@ -23,9 +28,9 @@ from src.worker.conversation import (
     build_conversation,
     conversation_id_for,
     conversation_resource_path,
+    conversation_title,
     create_run_conversation,
     deployment_kind,
-    encode_name_part,
     resolve_conversation_location,
 )
 
@@ -112,51 +117,105 @@ def leaf(conv: DialConversation) -> str:
     return conv.id.rsplit("/", 1)[1]
 
 
-class TestEncodeNamePart:
-    """FR-007: the name-part primitive keeps names raw but path-safe."""
+UUID_RUN_ID = "0b7c4f2e-9a1d-4c3b-8e5f-6a7b8c9d0e1f"
+# 218 - len("gpt-4o") - len(UUID_RUN_ID) - 2 * len("__")
+GPT4O_TITLE_BUDGET = 172
+
+# Every character DIAL Chat forbids in a conversation name, plus the control characters it never meets in titles.
+FORBIDDEN_TITLE_CHARS = [
+    ":", ";", ",", "=", "/", "\\", "{", "}", "%", "&", '"',
+    "\t", "\n", "\r", "\x00", "\x1f", "\x7f", "\x85", "\x9f",
+    "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069",
+]  # fmt: skip
+# Characters a stored path segment cannot carry or DIAL Chat decodes; nothing else may be replaced in a deployment part.
+FORBIDDEN_SEGMENT_CHARS = ["/", "\\", "%", "{", "}", '"', "\t", "\x00", "\x1f", "\x7f", "\x85", "\u200e", "\u202e"]
+
+
+def title_of(display_name: str, deployment_id: str = "gpt-4o", run_id: str = UUID_RUN_ID) -> str:
+    return conversation_title(make_location(display_name=display_name, deployment_id=deployment_id, run_id=run_id))
+
+
+def utf8_len(value: str) -> int:
+    return len(value.encode("utf-8"))
+
+
+class TestConversationTitle:
+    """FR-001–FR-004: the title follows DIAL Chat's own rule for conversation names."""
 
     @pytest.mark.parametrize(
-        "value",
+        ("display_name", "expected"),
         [
-            "gpt-4o",
-            "Untitled app 1101__0.0.1",
-            "Привет",
-            "Daily Report Sync",
-            "a__b/c",
-            "100% done",
-            "",
-            "_leading_and_trailing_",
-            "hi! how are you?",
-            "a" * 80,
+            # The example table of contracts/conversation-naming.md.
+            ("Daily report", "Daily report"),
+            ("Report / Q4", "Report   Q4"),
+            ("50% done", "50  done"),
+            ("Sales: weekly {draft}", "Sales  weekly  draft"),
+            (': ; , = / \\ { } % & " test', "test"),
+            ("a\tb", "a b"),
+            ("rtl\u202ename", "rtl name"),
+            ("Report...", "Report"),
+            ("{}", CONVERSATION_TITLE_FALLBACK),
+            ("..", CONVERSATION_TITLE_FALLBACK),
+            ("   ", CONVERSATION_TITLE_FALLBACK),
+            ("Щоденний звіт", "Щоденний звіт"),
+            ("ж" * 256, "ж" * (GPT4O_TITLE_BUDGET // 2)),
         ],
     )
-    def test_round_trip_is_exact(self, value):
-        assert unquote(encode_name_part(value)) == value
+    def test_contract_examples(self, display_name, expected):
+        assert title_of(display_name) == expected
+
+    @pytest.mark.parametrize("char", FORBIDDEN_TITLE_CHARS)
+    def test_each_forbidden_character_becomes_a_space(self, char):
+        assert title_of(f"a{char}b") == "a b"
 
     @pytest.mark.parametrize(
-        "value",
-        ["Daily Report Sync", "hi! how are you?", "Привет", "a_b", "100%"],
+        "display_name", ["Hi! (draft) - v2.0 _x_ ?", "Привет", "📈 growth", "a__b", "it's #1 + 2*3 @ $4"]
     )
-    def test_never_emits_a_path_separator(self, value):
-        # A name part must occupy exactly one storage path segment.
-        assert "/" not in encode_name_part(value)
-        assert "\\" not in encode_name_part(value)
+    def test_characters_dial_chat_allows_are_kept(self, display_name):
+        assert title_of(display_name) == display_name
 
-    def test_characters_dial_stores_literally_are_left_alone(self):
-        # DIAL Chat stores "Planning Assistant__0.0.1__hi! how are you?__{uuid}" raw and escapes
-        # only in the request URL; spaces, punctuation and underscores must survive untouched.
-        assert encode_name_part("Planning Assistant__0.0.1") == "Planning Assistant__0.0.1"
-        assert encode_name_part("hi! how are you?") == "hi! how are you?"
-        assert encode_name_part("Привет") == "Привет"
+    def test_surrounding_whitespace_is_trimmed_and_inner_runs_kept(self):
+        # DIAL Chat does not collapse spaces, so neither does the scheduler.
+        assert title_of("  a  /  b  ") == "a     b"
 
-    def test_only_separators_are_escaped(self):
-        assert encode_name_part("a/b") == "a%2Fb"
-        assert encode_name_part("a\\b") == "a%5Cb"
+    def test_edge_byte_order_marks_are_trimmed_like_javascript_trim(self):
+        # JavaScript's trim() removes U+FEFF and Python's strip() does not; an inner one is kept.
+        assert title_of("\ufeff Report\ufeffQ4 \ufeff") == "Report\ufeffQ4"
+        assert title_of("Report.\ufeff") == "Report"
 
-    def test_literal_percent_escaped_first_so_the_round_trip_holds(self):
-        # Without escaping "%" first, the input "%2F" would decode back to "/".
-        assert encode_name_part("%2F") == "%252F"
-        assert unquote(encode_name_part("%2F")) == "%2F"
+    def test_trailing_dots_then_trailing_whitespace_are_stripped(self):
+        assert title_of("Report...") == "Report"
+        assert title_of("Report . .") == "Report ."
+
+    @pytest.mark.parametrize("display_name", ["", "   ", "{}", "..", "...", '"/\\%"', "\t\n"])
+    def test_fallback_when_nothing_usable_is_left(self, display_name):
+        assert title_of(display_name) == CONVERSATION_TITLE_FALLBACK
+
+    @pytest.mark.parametrize(("char", "width"), [("a", 1), ("ж", 2), ("中", 3), ("📈", 4)])
+    def test_title_is_cut_to_the_budget_on_a_character_boundary(self, char, width):
+        title = title_of(char * 256)
+
+        assert utf8_len(title) <= GPT4O_TITLE_BUDGET
+        assert title == char * (GPT4O_TITLE_BUDGET // width)
+
+    def test_budget_accounts_for_the_actual_deployment_and_run_id(self):
+        title = title_of("a" * 256, deployment_id="applications/bkt/" + "d" * 50, run_id="r" * 10)
+
+        assert title == "a" * (CONVERSATION_FILE_NAME_MAX_BYTES - 50 - 10 - 4)
+
+    def test_fallback_is_cut_to_the_budget_too(self):
+        deployment = "d" * (CONVERSATION_FILE_NAME_MAX_BYTES - len(UUID_RUN_ID) - 4 - 5)
+
+        assert title_of("{}", deployment_id=deployment) == CONVERSATION_TITLE_FALLBACK[:5]
+
+    def test_no_budget_left_yields_an_empty_title(self):
+        assert title_of("Daily report", deployment_id="d" * CONVERSATION_FILE_NAME_MAX_BYTES) == ""
+
+    def test_cut_exposing_a_trailing_dot_strips_it(self):
+        # A cut can end on a dot; DIAL Chat strips trailing dots after cutting.
+        display_name = "a" * (GPT4O_TITLE_BUDGET - 1) + ".b"
+
+        assert title_of(display_name) == "a" * (GPT4O_TITLE_BUDGET - 1)
 
 
 class TestBuildConversationModel:
@@ -334,25 +393,38 @@ class TestNameSegmentsSurviveReservedCharacters:
             # Spec edge case: empty / whitespace-only name must not make the parts ambiguous.
             ("gpt-4o", ""),
             ("gpt-4o", "   "),
-            # Input that already looks percent-encoded must not be double-decoded on the way back.
+            # Input that already looks percent-encoded must never reach the leaf as an escape.
             ("a%5Fb", "%2F%2E%2E"),
             # Spec edge case: traversal-shaped values stay inert.
             ("..", ".."),
             (".", "."),
+            # Characters DIAL Core refuses and lengths its storage refuses.
+            ("gpt-4o", '{"draft"}'),
+            ("gpt-4o", "tab\there\nnewline"),
+            ("x{y}", "name"),
+            ("gpt-4o", "ж" * 256),
+            ("gpt-4o", "📈" * 256),
+            ("gpt-4o", "".join(FORBIDDEN_TITLE_CHARS)),
         ],
     )
-    def test_leaf_is_always_one_decodable_segment(self, deployment_id, display_name):
+    def test_leaf_is_always_one_segment_dial_core_and_dial_chat_accept(self, deployment_id, display_name):
         conv = build_conversation(
             make_properties(),
             _result(),
             make_build_input(deployment_id=deployment_id, model_id=deployment_id, display_name=display_name),
         )
-        # The deployment id's own folders are path segments; only its final part joins the leaf.
-        _, _, deployment_name = deployment_id.rpartition("/")
-        assert "/" not in leaf(conv)
-        assert unquote(leaf(conv)) == CONVERSATION_NAME_SEPARATOR.join((deployment_name, display_name, RUN_ID))
-        # The title is never escaped -- it is a document field, not a path segment.
-        assert conv.name == display_name
+        name = leaf(conv)
+        for char in FORBIDDEN_SEGMENT_CHARS:
+            assert char not in name
+        # Nothing DIAL Chat could decode a second time: the stored name is the name itself.
+        assert unquote(name) == name
+        assert utf8_len(name) <= CONVERSATION_FILE_NAME_MAX_BYTES
+        assert name not in {".", ".."}
+        assert name.endswith(f"{CONVERSATION_NAME_SEPARATOR}{RUN_ID}")
+        # The stored title is exactly the title part of the leaf.
+        assert name.removesuffix(f"{CONVERSATION_NAME_SEPARATOR}{RUN_ID}").endswith(
+            f"{CONVERSATION_NAME_SEPARATOR}{conv.name}"
+        )
 
     @pytest.mark.parametrize(("deployment_id", "display_name"), [("..", ".."), (".", "."), ("", "")])
     def test_final_segment_is_never_a_traversal_token(self, deployment_id, display_name):
@@ -368,17 +440,33 @@ class TestNameSegmentsSurviveReservedCharacters:
         assert leaf not in {".", ".."}
         assert CONVERSATION_NAME_SEPARATOR in leaf
 
-    def test_display_name_reaches_the_path_leaf_escaped_and_the_title_raw(self):
-        # FR-009: a display name containing a separator must not split the location segment, while
-        # the title keeps the character literally.
+    def test_sanitized_title_is_both_the_leaf_title_and_the_stored_name(self):
+        # 044 FR-005: the leaf and the document name carry the same title; nothing is escaped.
         conv = build_conversation(make_properties(), _result(), _app_build_input(display_name="Daily Report / Sync"))
-        assert "/" not in leaf(conv)
-        assert unquote(leaf(conv).split("__")[-2]) == "Daily Report / Sync"
-        assert conv.name == "Daily Report / Sync"
+        assert leaf(conv) == f"Untitled app 1101__0.0.1__Daily Report   Sync__{RUN_ID}"
+        assert conv.name == "Daily Report   Sync"
+
+    @pytest.mark.parametrize(
+        ("deployment_id", "expected_part"),
+        [
+            # Not user text: characters the title rule forbids, such as ":", stay in a deployment part.
+            ("anthropic.claude-v1:0", "anthropic.claude-v1:0"),
+            (_APP_DEPLOYMENT, "Untitled app 1101__0.0.1"),
+            ("a%5Fb", "a_5Fb"),
+            ("x{y}", "x_y_"),
+            ('q"t\\x', "q_t_x"),
+            ("tab\tbidi\u202e", "tab_bidi_"),
+        ],
+    )
+    def test_deployment_part_replaces_only_unsafe_characters(self, deployment_id, expected_part):
+        conv = build_conversation(
+            make_properties(), _result(), make_build_input(deployment_id=deployment_id, model_id="ref")
+        )
+        assert leaf(conv) == f"{expected_part}__{DISPLAY_NAME}__{RUN_ID}"
 
 
 class TestDisplayNamePreservedNotSlugified:
-    """US3: the schedule name reaches the title and the path verbatim, never flattened."""
+    """Names made of characters DIAL Chat allows reach the title and the path verbatim, never flattened."""
 
     def test_case_and_spaces_preserved(self):
         conv = build_conversation(make_properties(), _result(), make_build_input(display_name="Daily Report Sync"))
@@ -396,7 +484,7 @@ class TestDisplayNamePreservedNotSlugified:
         assert conv.name == "Привет"
         assert unquote(leaf(conv).split("__")[1]) == "Привет"
 
-    def test_long_name_is_not_truncated(self):
+    def test_name_within_the_budget_is_not_truncated(self):
         long_name = "a" * 80
         conv = build_conversation(make_properties(), _result(), make_build_input(display_name=long_name))
         assert conv.name == long_name
@@ -483,6 +571,56 @@ class TestResolveConversationLocation:
 
         assert location.display_name == "Щоденний звіт"
 
+    async def test_location_keeps_the_raw_display_name(self, mock_dial):
+        # 044 FR-010: only the conversation is sanitized; the schedule's own name is never changed.
+        location = await resolve_conversation_location(
+            make_ctx(schedule_display_name="Report / Q4"), make_creds(), make_properties()
+        )
+
+        assert location.display_name == "Report / Q4"
+        assert conversation_title(location) == "Report   Q4"
+
+    @pytest.mark.parametrize(
+        ("display_name", "truncated", "fallback"),
+        [("Report / Q4", False, False), ("ж" * 256, True, False), ("{}", False, True)],
+    )
+    async def test_sanitized_title_is_logged_once_without_user_text(self, mock_dial, display_name, truncated, fallback):
+        with structlog.testing.capture_logs() as logs:
+            await resolve_conversation_location(
+                make_ctx(schedule_display_name=display_name), make_creds(), make_properties()
+            )
+
+        events = [log for log in logs if log["event"] == "conversation_title_sanitized"]
+        assert len(events) == 1
+        assert events[0]["log_level"] == "info"
+        assert events[0]["run_id"] == RUN_ID
+        assert events[0]["schedule_id"] == SCHEDULE_ID
+        assert events[0]["truncated"] is truncated
+        assert events[0]["fallback"] is fallback
+        for log in logs:
+            assert "Report" not in str(log)
+            assert "жжж" not in str(log)
+
+    async def test_no_budget_left_is_logged_as_cut_not_replaced(self, mock_dial):
+        properties = make_properties(
+            payload={"model": "d" * CONVERSATION_FILE_NAME_MAX_BYTES, "messages": [{"role": "user", "content": "hi"}]}
+        )
+        with structlog.testing.capture_logs() as logs:
+            await resolve_conversation_location(make_ctx(), make_creds(), properties)
+
+        events = [log for log in logs if log["event"] == "conversation_title_sanitized"]
+        assert len(events) == 1
+        assert events[0]["truncated"] is True
+        assert events[0]["fallback"] is False
+
+    async def test_unchanged_title_is_not_logged(self, mock_dial):
+        with structlog.testing.capture_logs() as logs:
+            await resolve_conversation_location(
+                make_ctx(schedule_display_name="Daily report"), make_creds(), make_properties()
+            )
+
+        assert not [log for log in logs if log["event"] == "conversation_title_sanitized"]
+
     def test_does_not_read_the_schedule_again(self):
         # Credential resolution already loaded the row; a second read could disagree with it.
         import src.worker.conversation as conversation_module
@@ -536,7 +674,13 @@ class TestConversationIdFor:
 
     @pytest.mark.parametrize(
         ("deployment_id", "display_name"),
-        [(MODEL_DEPLOYMENT, DISPLAY_NAME), (_APP_MODEL, "Daily / Report"), ("gpt-4o", "Щоденний звіт 📈")],
+        [
+            (MODEL_DEPLOYMENT, DISPLAY_NAME),
+            (_APP_MODEL, "Daily / Report"),
+            ("gpt-4o", "Щоденний звіт 📈"),
+            ("gpt-4o", "50% done"),
+            ("gpt-4o", "ж" * 256),
+        ],
     )
     def test_equals_the_built_document_id(self, deployment_id, display_name):
         location = make_location(deployment_id=deployment_id, display_name=display_name)
@@ -602,6 +746,17 @@ class TestCreateRunConversationOrchestration:
 
         for log in logs:
             assert "super-secret" not in str(log)
+
+    async def test_written_conversation_uses_the_sanitized_title(self, mock_dial):
+        with structlog.testing.capture_logs():
+            returned_id = await create_run_conversation(
+                make_located_ctx(display_name="Sales: weekly {draft}"), make_creds(), make_properties(), _result()
+            )
+
+        written = mock_dial.put_conversation.call_args.kwargs["conversation"]
+        assert written.name == "Sales  weekly  draft"
+        assert mock_dial.put_conversation.call_args.kwargs["path"].endswith(f"__Sales  weekly  draft__{RUN_ID}")
+        assert returned_id == written.id
 
     async def test_name_and_leaf_come_from_the_location(self, mock_dial):
         with structlog.testing.capture_logs():
@@ -778,13 +933,14 @@ class TestCreateRunConversationModelResolution:
 
 
 class TestHeaderEncodingOfStoredId:
-    """US3: name-part escapes in the stored id are sent literally, never double-encoded."""
+    """043 US3 with 044: no "%" reaches the stored id, so an ASCII id is sent byte for byte."""
 
-    def test_literal_percent_and_separators_are_not_double_encoded(self):
+    def test_percent_and_separators_never_reach_the_id_or_the_header(self):
         location = make_location(display_name="50% done/Q1\\x")
         build_input = ConversationBuildInput(**location.model_dump(), model_id=MODEL_DEPLOYMENT)
 
         stored_id = build_conversation(make_properties(), _result(), build_input).id
 
-        assert "50%25 done%2FQ1%5Cx" in stored_id
+        assert stored_id.endswith(f"__50  done Q1 x__{RUN_ID}")
+        assert "%" not in stored_id
         assert encode_header_value(conversation_id_for(location)) == stored_id
