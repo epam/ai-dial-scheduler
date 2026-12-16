@@ -66,6 +66,7 @@ class RunListItem(BaseModel):
     start_time: datetime
     end_time: datetime | None
     conversation_id: str | None = None
+    error_text: str | None = None
 
 
 class RunScheduleSummary(BaseModel):

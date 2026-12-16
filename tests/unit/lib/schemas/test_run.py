@@ -1,4 +1,4 @@
-"""Unit tests for run schemas — conversation_id field (feature 036)."""
+"""Unit tests for run schemas — conversation_id (feature 036) and error_text (feature 045) fields."""
 
 from datetime import UTC, datetime
 import uuid
@@ -184,3 +184,34 @@ class TestRunContextConversationLocation:
         )
         ctx = RunContext(run_id="r-1", schedule_id="s-1", conversation_location=location)
         assert ctx.conversation_location == location
+
+
+class TestRunListItemErrorText:
+    """RunListItem carries an optional error_text (feature 045, data-model §5 cases 1, 2)."""
+
+    def test_defaults_to_none_and_dumps_the_key(self):
+        from src.lib.schemas.run import RunListItem
+
+        item = RunListItem(
+            id=uuid.uuid4(),
+            status=ScheduleRunStatus.SUCCESS,
+            start_time=datetime.now(UTC),
+            end_time=None,
+        )
+
+        assert item.error_text is None
+        assert item.model_dump()["error_text"] is None
+
+    def test_keeps_and_dumps_a_set_error_text(self):
+        from src.lib.schemas.run import RunListItem
+
+        item = RunListItem(
+            id=uuid.uuid4(),
+            status=ScheduleRunStatus.ERROR,
+            start_time=datetime.now(UTC),
+            end_time=datetime.now(UTC),
+            error_text="boom",
+        )
+
+        assert item.error_text == "boom"
+        assert item.model_dump()["error_text"] == "boom"

@@ -1,3 +1,5 @@
+from src.lib.constants import RUN_LIST_ERROR_TEXT_MAX_LENGTH
+from src.lib.db.enums import ScheduleRunStatus
 from src.lib.exceptions.errors import ScheduleAlreadyDeletedError, ScheduleNotFoundError, ScheduleRunNotFoundError
 from src.lib.models.schedule_run import ScheduleRun
 from src.lib.repositories.schedule_repository import ScheduleRepository
@@ -6,6 +8,22 @@ from src.lib.schemas.ordering import RunOrdering
 from src.lib.schemas.pagination import Page, Paginator
 from src.lib.schemas.run import RunListItem, RunResponse, RunScheduleSummary
 from src.lib.utils.logging import logger
+
+
+def _list_error_text(run: ScheduleRun) -> str | None:
+    """Return a failed run's stored failure reason for the runs list, or ``None``.
+
+    Only ``error`` runs carry a reason; it is read from ``result["error_text"]``, written by the
+    worker for both target and credentials failures. The value is stripped and cut to
+    ``RUN_LIST_ERROR_TEXT_MAX_LENGTH`` — the run detail still returns the full ``result``.
+    """
+    if run.status != ScheduleRunStatus.ERROR or not isinstance(run.result, dict):
+        return None
+    error_text = run.result.get("error_text")
+    if not isinstance(error_text, str):
+        return None
+    stripped = error_text.strip()
+    return stripped[:RUN_LIST_ERROR_TEXT_MAX_LENGTH] if stripped else None
 
 
 class ScheduleRunService:
@@ -71,6 +89,7 @@ class ScheduleRunService:
                 start_time=run.created_at,
                 end_time=run.end_time,
                 conversation_id=run.conversation_id,
+                error_text=_list_error_text(run),
             )
             for run in runs
         ]
