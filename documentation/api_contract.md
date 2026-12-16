@@ -323,7 +323,8 @@ Returns **202** with the newly created run:
   "status": "in_progress",
   "start_time": "datetime",
   "end_time": null,
-  "conversation_id": null
+  "conversation_id": null,
+  "error_text": null
 }
 ```
 
@@ -366,13 +367,19 @@ GET /schedules/{schedule_id}/runs
       "id": "uuid",
       "status": "success|error|in_progress|missed",
       "start_time": "datetime",
-      "end_time": "datetime|none"
+      "end_time": "datetime|none",
+      "conversation_id": "string|none",
+      "error_text": "string|none"
     }
   ],
   "next": "/schedules/{schedule_id}/runs?limit=20&offset=60",
   "previous": "/schedules/{schedule_id}/runs?limit=20&offset=20"
 }
 ```
+
+`error_text` is the failure reason of an `error` run — its stored `result.error_text`, stripped and
+cut to 1000 characters — and `null` for every other run. The list never includes a run's `result`;
+use the run detail below for the full result, including the uncut reason.
 
 ## Run details
 

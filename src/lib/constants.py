@@ -4,6 +4,8 @@ SERVICE_MIGRATIONS = "migrations"
 
 EXECUTE_SCHEDULED_JOB_REF = "src.worker.jobs:execute_scheduled_job"
 DEFAULT_PAGE_LIMIT = 20
+# Maximum length of a run's failure reason in the runs list; the run detail returns it in full.
+RUN_LIST_ERROR_TEXT_MAX_LENGTH = 1000
 MAX_CRON_ENTRIES = 20
 # Same limit DIAL Chat applies to a scheduled task's name, in characters (Unicode code points).
 DISPLAY_NAME_MAX_LENGTH = 256

@@ -416,3 +416,145 @@ class TestScheduleRunServiceCreateOnDemandRun:
         assert run_repo.create_in_progress.await_count == 2
         run_repo.list_for_schedule.assert_not_awaited()
         run_repo.count_for_schedule.assert_not_awaited()
+
+
+class TestScheduleRunServiceListErrorText:
+    """list_runs projects a failed run's stored reason into RunListItem.error_text (feature 045)."""
+
+    @staticmethod
+    def _run(mocker, status: ScheduleRunStatus, result: object):
+        run = make_run(mocker, run_id=str(uuid.uuid4()))
+        run.status = status
+        run.result = result
+        return run
+
+    @staticmethod
+    async def _list(mocker, *runs):
+        from src.lib.services.schedule_run_service import ScheduleRunService
+
+        schedule_repo = AsyncMock()
+        run_repo = AsyncMock()
+        schedule_repo.get.return_value = (make_schedule(mocker), None)
+        run_repo.list_for_schedule.return_value = (len(runs), list(runs))
+
+        service = ScheduleRunService(schedule_repo, run_repo)
+        paginator = Paginator(limit=10, offset=0, base_path=f"/schedules/{SCHEDULE_ID}/runs")
+        page = await service.list_runs(SCHEDULE_ID, "mock_user_id", paginator)
+        return page.results
+
+    async def test_maps_target_failure_reason(self, mocker):
+        """Case 3: a target failure's error_text is returned."""
+        run = self._run(mocker, ScheduleRunStatus.ERROR, {"error_text": "boom"})
+
+        [item] = await self._list(mocker, run)
+
+        assert item.error_text == "boom"
+
+    async def test_maps_only_the_reason_of_a_credentials_failure(self, mocker):
+        """Case 4: stage and credentials_response are not exposed."""
+        run = self._run(
+            mocker,
+            ScheduleRunStatus.ERROR,
+            {
+                "stage": "credentials",
+                "error_text": "obo credentials request failed",
+                "credentials_response": {"status": 403, "body": "forbidden"},
+            },
+        )
+
+        [item] = await self._list(mocker, run)
+
+        dumped = item.model_dump()
+        assert item.error_text == "obo credentials request failed"
+        assert "result" not in dumped
+        assert "stage" not in dumped
+        assert "credentials_response" not in dumped
+
+    def test_list_limit_is_1000_characters(self):
+        """The documented list limit (contract, research R4)."""
+        from src.lib.constants import RUN_LIST_ERROR_TEXT_MAX_LENGTH
+
+        assert RUN_LIST_ERROR_TEXT_MAX_LENGTH == 1000
+
+    async def test_cuts_a_long_reason_to_the_list_limit(self, mocker):
+        """Case 5: a reason longer than RUN_LIST_ERROR_TEXT_MAX_LENGTH is cut to it."""
+        from src.lib.constants import RUN_LIST_ERROR_TEXT_MAX_LENGTH
+
+        long_reason = "x" * (RUN_LIST_ERROR_TEXT_MAX_LENGTH + 500)
+        run = self._run(mocker, ScheduleRunStatus.ERROR, {"error_text": long_reason})
+
+        [item] = await self._list(mocker, run)
+
+        assert item.error_text == long_reason[:RUN_LIST_ERROR_TEXT_MAX_LENGTH]
+
+    async def test_strips_surrounding_whitespace(self, mocker):
+        """Case 6: surrounding whitespace is stripped."""
+        run = self._run(mocker, ScheduleRunStatus.ERROR, {"error_text": "  timed out\n"})
+
+        [item] = await self._list(mocker, run)
+
+        assert item.error_text == "timed out"
+
+    @pytest.mark.parametrize(
+        "result",
+        [
+            None,
+            {},
+            ["error_text"],
+            "boom",
+            {"error_text": None},
+            {"error_text": 42},
+            {"error_text": ""},
+            {"error_text": "  "},
+        ],
+    )
+    async def test_failed_run_without_a_textual_reason_maps_to_none(self, mocker, result):
+        """Case 7: missing, non-dict, non-string or blank reasons map to None."""
+        run = self._run(mocker, ScheduleRunStatus.ERROR, result)
+
+        [item] = await self._list(mocker, run)
+
+        assert item.error_text is None
+
+    async def test_successful_run_never_reports_a_reason(self, mocker):
+        """Case 8: a successful result that happens to contain error_text is not a failure reason."""
+        run = self._run(mocker, ScheduleRunStatus.SUCCESS, {"status_code": 200, "error_text": "not a failure"})
+
+        [item] = await self._list(mocker, run)
+
+        assert item.error_text is None
+        assert "result" not in item.model_dump()
+
+    @pytest.mark.parametrize("status", [ScheduleRunStatus.IN_PROGRESS, ScheduleRunStatus.MISSED])
+    async def test_unfinished_and_missed_runs_report_no_reason(self, mocker, status):
+        """Case 9: in-progress and missed runs map to None."""
+        run = self._run(mocker, status, {"error_text": "stale"})
+
+        [item] = await self._list(mocker, run)
+
+        assert item.error_text is None
+
+    async def test_mixed_page_reports_the_reason_only_on_the_failed_run(self, mocker):
+        """Case 10: a page mixing failed and successful runs."""
+        failed = self._run(mocker, ScheduleRunStatus.ERROR, {"error_text": "boom"})
+        succeeded = self._run(mocker, ScheduleRunStatus.SUCCESS, {"status_code": 200})
+
+        items = await self._list(mocker, failed, succeeded)
+
+        assert [item.error_text for item in items] == ["boom", None]
+
+    async def test_get_run_still_returns_the_full_uncut_result(self, mocker):
+        """Case 11: the run detail is unchanged and keeps the full reason."""
+        from src.lib.constants import RUN_LIST_ERROR_TEXT_MAX_LENGTH
+        from src.lib.services.schedule_run_service import ScheduleRunService
+
+        long_reason = "y" * (RUN_LIST_ERROR_TEXT_MAX_LENGTH + 1)
+        run = self._run(mocker, ScheduleRunStatus.ERROR, {"error_text": long_reason})
+        schedule_repo = AsyncMock()
+        run_repo = AsyncMock()
+        schedule_repo.get.return_value = (make_schedule(mocker), None)
+        run_repo.get_for_schedule.return_value = run
+
+        detail = await ScheduleRunService(schedule_repo, run_repo).get_run(SCHEDULE_ID, "mock_user_id", str(run.id))
+
+        assert detail.result == {"error_text": long_reason}
