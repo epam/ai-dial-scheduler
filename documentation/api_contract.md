@@ -55,6 +55,14 @@ Response
   "updated_at": "datetime"
 }
 ```
+**Display name.** `display_name` is required, must not be empty or whitespace only, may be at most 256
+characters long and must not contain control characters (tab, newline, NUL, ...); a violation is
+rejected with `422` at `body.display_name`, and nothing is created or changed. This is the rule DIAL
+Chat applies to the schedules it creates. Every other character, including `: ; , = / \ { } % & "`
+and Unicode direction marks, is accepted and returned exactly as submitted; only the title of a run's
+conversation is derived from it (see [properties.md](./properties.md), `create_conversation`).
+Schedules stored before this rule keep running; updating one requires a valid name.
+
 **Trigger.** `trigger` carries exactly one of `cron`, `crons` or `date`; setting none or more than
 one is rejected with `422`. `crons` is a list of 1 to 20 cron objects, each with the same shape as
 `cron` (its own `fields`, `start_date` and `end_date`). The schedule fires whenever any entry fires
@@ -118,7 +126,8 @@ that predate this field were backfilled with `service_id = "dial-oauth"`, then m
 
 For `target_type: chat_completion`, send `properties.create_conversation: true` unless the caller
 asked for runs not to be saved — each successful run is then stored as a DIAL conversation titled
-after `display_name` and readable in DIAL Chat. See [properties.md](./properties.md).
+after `display_name` (characters DIAL Chat forbids in names become spaces) and readable in DIAL Chat.
+See [properties.md](./properties.md).
 
 Runs are independent: each one sends the saved `payload` unchanged, with no history from earlier
 runs, and each successful run with `create_conversation` produces a separate conversation. A daily

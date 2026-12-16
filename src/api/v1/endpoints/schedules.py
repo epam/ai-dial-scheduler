@@ -186,8 +186,9 @@ async def create_schedule(
 
     For `chat_completion` schedules, set `properties.create_conversation: true` unless the caller
     asked for runs not to be saved: each successful run is then stored as a DIAL conversation
-    titled after the schedule's `display_name`, so the answer is readable in DIAL Chat instead of
-    only through the runs API. It is rejected for `rest`/`sse`/`responses`.
+    titled after the schedule's `display_name` (characters DIAL Chat forbids in names become
+    spaces), so the answer is readable in DIAL Chat instead of only through the runs API. It is
+    rejected for `rest`/`sse`/`responses`.
 
     `service_id` identifies the external service whose on-behalf-of credentials are used
     to authenticate each run. Use `service_id: "dial-native"` unless a different external

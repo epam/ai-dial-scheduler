@@ -1,12 +1,15 @@
 from datetime import UTC, datetime
-from typing import Any
+import re
+from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 from src.lib.clients.dial_client import DialClient
 from src.lib.constants import (
     APPLICATION_DEPLOYMENT_PREFIX,
+    CONVERSATION_FILE_NAME_MAX_BYTES,
     CONVERSATION_ID_PREFIX,
     CONVERSATION_NAME_SEPARATOR,
+    CONVERSATION_TITLE_FALLBACK,
     SCHEDULER_CONVERSATION_FOLDER,
 )
 from src.lib.exceptions.errors import ConversationCreationError
@@ -58,23 +61,27 @@ def _build_history_messages(
     ]
 
 
-def encode_name_part(value: str) -> str:
-    """Make one part of a conversation name safe to sit inside a single storage path segment.
+# C0 and C1 control characters, and the Unicode direction marks that can spoof how a name reads.
+_CONTROL_CHARS = r"\x00-\x1f\x7f-\x9f"
+_DIRECTION_MARKS = r"\u200e\u200f\u202a-\u202e\u2066-\u2069"
+# DIAL Chat's set of characters forbidden in a conversation name (``DIAL_ENTITY_NAME_FORBIDDEN_CHARS_RE`` in
+# ai-dial-chat), extended to every control character: DIAL Core refuses anything up to 0x1F in a path segment and
+# DIAL Chat's title lookup refuses every control character.
+_TITLE_FORBIDDEN_CHARS = re.compile(r'[:;,=/\\{}%&"' + _CONTROL_CHARS + _DIRECTION_MARKS + "]")
+# What a deployment part may not carry: characters DIAL Core refuses in a path segment, ``\``, and ``%``, which
+# DIAL Chat decodes a second time when it re-encodes a conversation path.
+_SEGMENT_FORBIDDEN_CHARS = re.compile(r'[/\\%{}"' + _CONTROL_CHARS + _DIRECTION_MARKS + "]")
+# Whitespace JavaScript's trim() removes and str.strip() keeps: U+FEFF, the byte-order mark.
+_LEADING_WHITESPACE = re.compile(r"^[\s\ufeff]+")
+_TRAILING_WHITESPACE = re.compile(r"[\s\ufeff]+$")
 
-    The stored name is kept *raw* — spaces, punctuation and non-ASCII characters are preserved
-    literally, exactly as DIAL Chat stores its own conversation names. Percent-encoding belongs to
-    the request URL, not to the resource name (see ``DialClient``), so only the two characters that
-    a single path segment genuinely cannot carry are escaped: ``/`` and ``\\``. ``%`` is escaped
-    first so the transformation stays reversible — a literal ``%`` in the input can never be
-    confused with an escape this function introduced.
 
-    Args:
-        value: The raw deployment name part or schedule display name.
+class _Title(NamedTuple):
+    """A conversation title and how it was derived from the schedule's display name."""
 
-    Returns:
-        The name part; ``urllib.parse.unquote`` returns the exact original string.
-    """
-    return value.replace("%", "%25").replace("/", "%2F").replace("\\", "%5C")
+    text: str
+    truncated: bool
+    fallback: bool
 
 
 def _deployment_location(deployment_id: str) -> tuple[str, str]:
@@ -96,21 +103,89 @@ def _deployment_location(deployment_id: str) -> tuple[str, str]:
     return (prefix if separator else "", last)
 
 
-def _conversation_leaf(location: ConversationLocation) -> str:
-    """Return the final storage path segment ``{deployment-name}__{schedule-name}__{run-id}``.
+def _deployment_name_part(deployment_id: str) -> str:
+    """Return the deployment's part of the conversation file name.
 
-    This is the conversation's address, not its title: the run id keeps every run of a schedule at
-    its own path, and the deployment part keeps two schedules targeting different deployments apart.
-    Parts are joined verbatim — no slugification, no truncation — and only path separators are
-    escaped. The deployment part is the final segment of the id configured on the schedule (its
-    folder segments live in the path instead), never an application's resolved reference.
+    It is the final segment of the id configured on the schedule (its folder segments live in the path
+    instead), never an application's resolved reference. A deployment id is not user text and may carry
+    characters a title may not (``:`` in ``anthropic.claude-v1:0``), so only what a stored path segment
+    cannot hold is replaced, by ``_``. Real deployment ids contain none of it.
     """
-    _, deployment_name = _deployment_location(location.deployment_id)
-    segments = (
-        encode_name_part(deployment_name),
-        encode_name_part(location.display_name),
-        encode_name_part(location.run_id),
+    _, deployment_name = _deployment_location(deployment_id)
+    return _SEGMENT_FORBIDDEN_CHARS.sub("_", deployment_name)
+
+
+def _truncate_utf8(value: str, max_bytes: int) -> str:
+    """Cut ``value`` to at most ``max_bytes`` UTF-8 bytes without splitting a character."""
+    encoded = value.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return value
+    # Only the last character can be cut in half; "ignore" drops that partial byte sequence.
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _trim_end(value: str) -> str:
+    """Strip trailing whitespace the way JavaScript's ``trimEnd()`` does."""
+    return _TRAILING_WHITESPACE.sub("", value)
+
+
+def _clean_title(text: str, max_bytes: int) -> tuple[str, bool]:
+    """Apply DIAL Chat's title rule to ``text``; return the title and whether it had to be cut.
+
+    Forbidden characters become spaces, the result is trimmed, cut to ``max_bytes``, and stripped of
+    trailing dots and then trailing whitespace -- the steps and their order of ``prepareEntityName`` in
+    ai-dial-chat, so a scheduler title reads and validates like one DIAL Chat wrote.
+    """
+    cleaned = _trim_end(_LEADING_WHITESPACE.sub("", _TITLE_FORBIDDEN_CHARS.sub(" ", text)))
+    cut = _truncate_utf8(cleaned, max_bytes)
+    return _trim_end(cut.rstrip(".")), cut != cleaned
+
+
+def _title_report(location: ConversationLocation) -> _Title:
+    """Derive the conversation title for ``location`` and record how it differs from the display name."""
+    used_bytes = (
+        len(_deployment_name_part(location.deployment_id).encode("utf-8"))
+        + len(location.run_id.encode("utf-8"))
+        + 2 * len(CONVERSATION_NAME_SEPARATOR)
     )
+    budget = max(0, CONVERSATION_FILE_NAME_MAX_BYTES - used_bytes)
+    title, truncated = _clean_title(location.display_name, budget)
+    # With no bytes left the fallback cannot fit either, so the name is reported as cut, not replaced.
+    if title or budget == 0:
+        return _Title(title, truncated, fallback=False)
+    fallback_title, _ = _clean_title(CONVERSATION_TITLE_FALLBACK, budget)
+    return _Title(fallback_title, truncated, fallback=True)
+
+
+def conversation_title(location: ConversationLocation) -> str:
+    """Return the title of the run's conversation: its file-name title and its stored ``name``.
+
+    The schedule's display name is free text, but the title is part of a DIAL storage path that DIAL Core
+    and DIAL Chat must both accept. So it follows DIAL Chat's own rule for conversation names: characters
+    DIAL Chat forbids (``: ; , = / \\ { } % & "``, control characters, Unicode direction marks) become
+    spaces, the result is trimmed and cut so the whole file name fits
+    ``CONVERSATION_FILE_NAME_MAX_BYTES``, trailing dots are dropped, and ``CONVERSATION_TITLE_FALLBACK``
+    stands in for a name with nothing usable left. The schedule's own display name is never changed.
+
+    Args:
+        location: The run's conversation location (display name, deployment and run id).
+
+    Returns:
+        The title; empty only when the deployment part leaves no bytes for it.
+    """
+    return _title_report(location).text
+
+
+def _conversation_leaf(location: ConversationLocation) -> str:
+    """Return the final storage path segment ``{deployment-name}__{title}__{run-id}``.
+
+    This is the conversation's address: the run id keeps every run of a schedule at its own path, and
+    the deployment part keeps two schedules targeting different deployments apart. Nothing is
+    percent-escaped -- DIAL Chat decodes a conversation path once more before re-encoding it, so an
+    escape stored in a name would make the conversation unaddressable -- and every part is free of
+    characters a stored path segment cannot carry.
+    """
+    segments = (_deployment_name_part(location.deployment_id), conversation_title(location), location.run_id)
     return CONVERSATION_NAME_SEPARATOR.join(segments)
 
 
@@ -158,8 +233,9 @@ def build_conversation(
 
     The full message history from the schedule payload is included (system prompt goes
     into ``DialConversation.prompt``; all other messages become ``DialMessage`` entries).
-    The assembled assistant response is appended last. The document's ``name`` is the schedule's
-    display name; the three-part ``{deployment}__{name}__{run-id}`` form is the storage path leaf.
+    The assembled assistant response is appended last. The document's ``name`` is the conversation
+    title (see ``conversation_title``); the three-part ``{deployment}__{title}__{run-id}`` form is the
+    storage path leaf.
 
     Args:
         properties: The run's schedule properties (source of messages, temperature).
@@ -188,10 +264,10 @@ def build_conversation(
         settings=settings,
     )
 
-    # The title is the schedule's display name alone -- it is what the user reads in DIAL Chat, so it
-    # carries no deployment or run id noise and needs no escaping (only the path leaf is a segment).
-    # Runs stay distinguishable through the storage path, which keeps the three-part leaf.
-    name = build_input.display_name
+    # The same title as in the path leaf: DIAL Chat shows the leaf's title, and keeping the stored name
+    # equal to it means the list and the opened conversation never disagree. It carries no deployment or
+    # run id; runs stay distinguishable through the storage path, which keeps the three-part leaf.
+    name = conversation_title(build_input)
     conversation_id = conversation_id_for(build_input)
     folder_id = conversation_id.rsplit("/", 1)[0]
 
@@ -249,13 +325,24 @@ async def resolve_conversation_location(
 
     client = DialClient(ctx.http_client or HttpClientProvider().client, get_settings().dial_url)
     bucket = await client.get_bucket(credentials)
-    return ConversationLocation(
+    location = ConversationLocation(
         deployment_id=deployment,
         bucket=bucket,
         schedule_id=ctx.schedule_id,
         run_id=ctx.run_id,
         display_name=ctx.schedule_display_name,
     )
+    title = _title_report(location)
+    if title.text != location.display_name:
+        # Flags only: the display name and the title are user text and stay out of the logs.
+        logger.info(
+            "conversation_title_sanitized",
+            run_id=ctx.run_id,
+            schedule_id=ctx.schedule_id,
+            truncated=title.truncated,
+            fallback=title.fallback,
+        )
+    return location
 
 
 async def create_run_conversation(

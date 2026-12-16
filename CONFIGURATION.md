@@ -107,7 +107,7 @@ A one-time `rest` schedule that fires once at a specific instant:
 
 | Field          | Required | Type         | Description                                                                                                                                                        | Available Values | Default Value |
 |----------------|----------|--------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------|---------------|
-| `display_name` | Yes      | String       | Human-readable schedule name. Must not be empty or whitespace-only. Used as the DIAL conversation title when `create_conversation` is `true`.                      | -                | -             |
+| `display_name` | Yes      | String       | Human-readable schedule name, up to 256 characters. Must not be empty or whitespace-only and must not contain control characters (tab, newline, ...). Stored unchanged; the DIAL conversation title is derived from it when `create_conversation` is `true`. | -                | -             |
 | `service_id`   | Yes      | String       | DIAL external service whose per-user on-behalf-of (OBO) credentials authenticate every run of this schedule. See [service_id configuration](#service_id-owner-identity). | e.g. `dial-native` | -             |
 | `description`  | No       | String or null | Free-text notes about the schedule. Max length **1000** chars. `null` when absent.                                                                              | -                | `null`        |
 | `trigger`      | Yes      | Object       | When the schedule fires. Exactly one of `cron`/`date`. See [Trigger configuration](#trigger-configuration).                                                        | -                | -             |
@@ -221,7 +221,7 @@ before each run.
 | `api_version`         | Conditional                                 | String or null    | **Required** for `chat_completion`/`responses`; **must not be set** for `rest`/`sse`.                                                                                  | -                                                 | `null`        |
 | `timeout`             | No                                          | Float or null     | Per-run request timeout in seconds. Must be a positive number when set.                                                                                               | -                                                 | `null`        |
 | `retry`               | No                                          | Object or null    | Per-schedule retry policy for a failed dispatch. See [Retry policy configuration](#retry-policy-configuration).                                                        | -                                                 | `null`        |
-| `create_conversation` | No                                          | Boolean           | Save each successful run as a DIAL conversation in the owner's storage, titled after `display_name`. **Only allowed for `chat_completion`**; rejected otherwise. Conversation creation is best-effort — a failure is logged and never fails the run. Runs also send the conversation id as `X-CONVERSATION-ID` (see [conversation id header](#conversation-id-header)). | `true`, `false`  | `false`       |
+| `create_conversation` | No                                          | Boolean           | Save each successful run as a DIAL conversation in the owner's storage, titled after `display_name` (characters DIAL Chat forbids in names become spaces; see [properties.md](documentation/properties.md)). **Only allowed for `chat_completion`**; rejected otherwise. Conversation creation is best-effort — a failure is logged and never fails the run. Runs also send the conversation id as `X-CONVERSATION-ID` (see [conversation id header](#conversation-id-header)). | `true`, `false`  | `false`       |
 
 #### Target-type rules
 
@@ -351,14 +351,15 @@ on-behalf-of (OBO) credentials authenticate **every** run of this schedule.
   `properties.extra_headers`. Other target types, and chat completion runs without
   `create_conversation`, do not send it.
   - The header goes to whatever `properties.url` points at, including non-DIAL OpenAI-compatible
-    endpoints. Its value contains the owner's DIAL bucket id and the schedule's `display_name`, so
+    endpoints. Its value contains the owner's DIAL bucket id and the conversation title (derived from `display_name`), so
     a schedule targeting a third-party endpoint shares both with it. Use `create_conversation: false`
     for such schedules if that is not acceptable.
   - The id is resolved once before the run (owner's bucket lookup), bounded to 10 seconds because
     it runs outside the run's `timeout`. If it cannot be resolved (bucket lookup fails or times out),
     the header is omitted, a `conversation_id_resolve_failed` warning is logged, the run proceeds
     unchanged, and no conversation is saved for it.
-  - If the encoded id would exceed 4096 bytes (a very long `display_name`), only the header is
+  - If the encoded id would exceed 4096 bytes (long deployment or schedule folders; the file name itself is
+    capped at 218 bytes), only the header is
     omitted (`conversation_id_header_omitted` warning); the conversation is still saved.
 - Schedules created before this field existed were backfilled with `service_id = "dial-oauth"`,
   then moved to `"dial-native"` when the scheduler adopted DIAL-native offline delegation.

@@ -5,6 +5,8 @@ SERVICE_MIGRATIONS = "migrations"
 EXECUTE_SCHEDULED_JOB_REF = "src.worker.jobs:execute_scheduled_job"
 DEFAULT_PAGE_LIMIT = 20
 MAX_CRON_ENTRIES = 20
+# Same limit DIAL Chat applies to a scheduled task's name, in characters (Unicode code points).
+DISPLAY_NAME_MAX_LENGTH = 256
 DEFAULT_SCHEDULE_TIMEZONE = "UTC"
 # DIAL Core paths appended to settings.dial_url when a chat_completion/responses schedule omits ``url``.
 # The OpenAI SDK appends the endpoint itself: "/deployments/{model}/chat/completions" or "/responses".
@@ -58,9 +60,14 @@ SCHEDULER_CONVERSATION_FOLDER = ".scheduler"
 # Application deployment ids begin with this prefix; models use their deployment id as-is.
 APPLICATION_DEPLOYMENT_PREFIX = "applications/"
 
-# Run conversation path leaf convention: {deployment-name}__{display-name}__{run-id}, where the
-# parts are stored raw (only path separators are escaped). The deployment id's folder segments are
-# nested in the path instead. The document's own name is the schedule display name alone.
+# Run conversation path leaf convention: {deployment-name}__{title}__{run-id}. The title is the schedule display name
+# made safe with DIAL Chat's own rule for conversation names, and is also the document's name. The deployment id's
+# folder segments are nested in the path instead.
 CONVERSATION_NAME_SEPARATOR = "__"
+# Upper bound of the conversation file name in UTF-8 bytes: Linux caps a path segment at 255 bytes and DIAL Core's
+# file-system storage first writes "<name>-<uuid>" (37 more bytes). DIAL Chat uses the same budget for its own names.
+CONVERSATION_FILE_NAME_MAX_BYTES = 218
+# Title used when nothing usable is left of the display name (e.g. it was made only of forbidden characters).
+CONVERSATION_TITLE_FALLBACK = "Scheduled task"
 # Prefix distinguishing a conversation document id from its storage resource path.
 CONVERSATION_ID_PREFIX = "conversations/"

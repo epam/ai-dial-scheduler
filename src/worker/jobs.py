@@ -178,7 +178,8 @@ async def _resolve_conversation_location(
         schedule_id=ctx.schedule_id,
         deployment_kind=deployment_kind(location.deployment_id),
     )
-    # display_name has no length limit; an oversized header would make the target reject the run.
+    # The file name is bounded, but the bucket, schedule id and deployment folders are not, and percent-encoding
+    # grows non-ASCII titles; an oversized header would make the target reject the run.
     encoded_length = len(encode_header_value(conversation_id))
     if encoded_length > MAX_CONVERSATION_ID_HEADER_BYTES:
         logger.warning(

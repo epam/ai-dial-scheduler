@@ -1,6 +1,8 @@
 from datetime import UTC, datetime, tzinfo
 from functools import cache
+import re
 from typing import Any
+import unicodedata
 import zoneinfo
 
 from apscheduler.triggers.cron import CronTrigger
@@ -10,6 +12,7 @@ from src.lib.constants import (
     DEFAULT_CHAT_COMPLETION_URL_PATH,
     DEFAULT_RESPONSES_URL_PATH,
     DEFAULT_SCHEDULE_TIMEZONE,
+    DISPLAY_NAME_MAX_LENGTH,
     MAX_CRON_ENTRIES,
 )
 from src.lib.db.enums import HttpMethod, TargetType, TriggerType
@@ -273,10 +276,32 @@ class ScheduleProperties(BaseModel):
         return self
 
 
+# validator.js isLength, which class-validator's @MaxLength uses in DIAL Chat.
+_PRESENTATION_SELECTORS = re.compile("[^\ufe0e\ufe0f][\ufe0e\ufe0f]")
+
+
+def _display_length(value: str) -> int:
+    """Count characters the way DIAL Chat's ``@MaxLength`` does.
+
+    DIAL Chat counts code points and skips a presentation selector (U+FE0E, U+FE0F) that follows another
+    character, so a name it accepts is never refused here.
+    """
+    return len(value) - len(_PRESENTATION_SELECTORS.findall(value))
+
+
 class ScheduleRequest(BaseModel):
     """Request body for Create and Update schedule endpoints."""
 
-    display_name: str
+    display_name: str = Field(
+        # Checked in validate_display_name, which counts like DIAL Chat; declared here for the OpenAPI schema.
+        json_schema_extra={"maxLength": DISPLAY_NAME_MAX_LENGTH},
+        description=(
+            f"Schedule name, up to {DISPLAY_NAME_MAX_LENGTH} characters, without control characters (tab, newline, "
+            "...). Stored and "
+            "returned unchanged. The title of a run's DIAL conversation is derived from it with DIAL Chat's rule: "
+            'characters DIAL Chat forbids in names (`: ; , = / \\ { } % & "`, Unicode direction marks) become spaces.'
+        ),
+    )
     service_id: str
     description: str | None = Field(default=None, max_length=1000)
     trigger: ScheduleTrigger
@@ -289,6 +314,12 @@ class ScheduleRequest(BaseModel):
     def validate_display_name(cls, v: str) -> str:
         if not v.strip():
             raise ValueError("display_name must not be empty")
+        if _display_length(v) > DISPLAY_NAME_MAX_LENGTH:
+            raise ValueError(f"display_name must be at most {DISPLAY_NAME_MAX_LENGTH} characters")
+        # Same rule DIAL Chat applies to the schedules it creates: a control character cannot be seen, and DIAL
+        # Core refuses it in the run conversation's path.
+        if any(unicodedata.category(char) == "Cc" for char in v):
+            raise ValueError("display_name must not contain control characters")
         return v
 
     @field_validator("timezone", mode="before")

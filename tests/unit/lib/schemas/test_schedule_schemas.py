@@ -845,6 +845,37 @@ class TestScheduleRequest:
                 ),
             )
 
+    @pytest.mark.parametrize("display_name", ["a\tb", "a\nb", "\x00x", "x\x7f", "x\x85", "x\x1b[31m"])
+    def test_control_characters_in_display_name_raise(self, display_name):
+        # 044 FR-009: the same rule DIAL Chat applies to schedules created from its UI.
+        with pytest.raises(ValidationError, match="display_name must not contain control characters"):
+            ScheduleRequest(**{**_valid_request_kwargs(), "display_name": display_name})
+
+    def test_display_name_longer_than_256_characters_raises(self):
+        with pytest.raises(ValidationError, match="display_name"):
+            ScheduleRequest(**{**_valid_request_kwargs(), "display_name": "a" * 257})
+
+    @pytest.mark.parametrize("display_name", ["a" * 256, "ж" * 256, "📈" * 256])
+    def test_display_name_of_256_characters_is_accepted(self, display_name):
+        # The limit counts characters, not bytes: 256 Cyrillic letters or emoji are still valid.
+        assert ScheduleRequest(**{**_valid_request_kwargs(), "display_name": display_name}).display_name == display_name
+
+    @pytest.mark.parametrize("display_name", ["\u26a0\ufe0f" * 256, "a" * 256 + "\ufe0e"])
+    def test_presentation_selectors_after_a_character_are_not_counted(self, display_name):
+        # DIAL Chat's @MaxLength (validator.js) skips them, so a name DIAL Chat accepts is accepted here.
+        assert ScheduleRequest(**{**_valid_request_kwargs(), "display_name": display_name}).display_name == display_name
+
+    def test_presentation_selectors_without_a_base_character_are_counted(self):
+        with pytest.raises(ValidationError, match="display_name"):
+            ScheduleRequest(**{**_valid_request_kwargs(), "display_name": "a" + "\ufe0f" * 257})
+
+    @pytest.mark.parametrize(
+        "display_name", [': ; , = / \\ { } % & " test', "rtl\u202ename", "Report / Q4", "50% done"]
+    )
+    def test_other_special_characters_are_accepted_unchanged(self, display_name):
+        # They are handled where the name becomes part of a conversation, never by rewriting the schedule.
+        assert ScheduleRequest(**{**_valid_request_kwargs(), "display_name": display_name}).display_name == display_name
+
     def test_missing_service_id_raises(self):
         kwargs = _valid_request_kwargs()
         del kwargs["service_id"]
