@@ -15,7 +15,13 @@ from src.lib.constants import (
 )
 from src.lib.db.engine import Database
 from src.lib.db.enums import TargetType
-from src.lib.exceptions.errors import ConversationCreationError, OboCredentialsError, ScheduleRunError
+from src.lib.exceptions.errors import (
+    BudgetResolutionError,
+    ConversationCreationError,
+    DialServiceError,
+    OboCredentialsError,
+    ScheduleRunError,
+)
 from src.lib.models.schedule import Schedule as _Schedule  # noqa: F401 — registers schedules table for FK resolution
 from src.lib.repositories.schedule_repository import ScheduleRepository
 from src.lib.repositories.schedule_run_repository import ScheduleRunRepository
@@ -25,6 +31,7 @@ from src.lib.schemas.schedule import ScheduleProperties
 from src.lib.settings import get_settings
 from src.lib.utils.conversation_header import encode_header_value
 from src.lib.utils.logging import logger
+from src.worker.budget import BudgetResolution, resolve_budget
 from src.worker.clients import HttpClientProvider
 from src.worker.conversation import (
     conversation_id_for,
@@ -66,10 +73,10 @@ async def _persist_error(run_id: str, schedule_id: str, error_text: str) -> None
         logger.info("run_recorded_error", run_id=run_id, schedule_id=schedule_id)
 
 
-async def _persist_credentials_error(run_id: str, schedule_id: str, error: RunError) -> None:
+async def _persist_stage_error(run_id: str, schedule_id: str, error: RunError) -> None:
     try:
         async with Database().sessionmaker() as session:
-            row = await ScheduleRunRepository(session).mark_credentials_error(run_id, error)
+            row = await ScheduleRunRepository(session).mark_stage_error(run_id, error)
     except Exception as exc:
         logger.error("run_persist_failed", run_id=run_id, schedule_id=schedule_id, error=str(exc))
         return
@@ -77,6 +84,18 @@ async def _persist_credentials_error(run_id: str, schedule_id: str, error: RunEr
         logger.warning("run_record_missing", run_id=run_id, schedule_id=schedule_id)
     else:
         logger.info("run_recorded_error", run_id=run_id, schedule_id=schedule_id)
+
+
+async def _persist_resolved_budget(run_id: str, schedule_id: str, budget: str) -> None:
+    """Record the run's resolved budget; a failure is logged and never blocks the run."""
+    try:
+        async with Database().sessionmaker() as session:
+            row = await ScheduleRunRepository(session).set_resolved_budget(run_id, budget)
+    except Exception as exc:
+        logger.error("resolved_budget_persist_failed", run_id=run_id, schedule_id=schedule_id, error=str(exc))
+        return
+    if row is None:
+        logger.warning("run_record_missing", run_id=run_id, schedule_id=schedule_id)
 
 
 async def _maybe_create_conversation(
@@ -145,7 +164,7 @@ async def _resolve_conversation_location(
     try:
         async with asyncio.timeout(CONVERSATION_LOCATION_TIMEOUT_SECONDS):
             location = await resolve_conversation_location(ctx, credentials, properties)
-    except ConversationCreationError as exc:
+    except (ConversationCreationError, DialServiceError) as exc:
         logger.warning(
             "conversation_id_resolve_failed", run_id=ctx.run_id, schedule_id=ctx.schedule_id, reason=str(exc)
         )
@@ -212,13 +231,13 @@ async def _resolve_credentials(ctx: RunContext) -> OboCredentials:
         logger.error(
             "credentials_fetch_failed", run_id=run_id, schedule_id=schedule_id, reason="schedule_lookup_failed"
         )
-        await _persist_credentials_error(run_id, schedule_id, error)
+        await _persist_stage_error(run_id, schedule_id, error)
         raise ScheduleRunError(error.error_text, schedule_id=schedule_id, run_id=run_id) from exc
 
     if schedule is None:
         error = RunError(stage="credentials", error_text=f"schedule not found: {schedule_id}")
         logger.warning("credentials_fetch_failed", run_id=run_id, schedule_id=schedule_id, reason="schedule_not_found")
-        await _persist_credentials_error(run_id, schedule_id, error)
+        await _persist_stage_error(run_id, schedule_id, error)
         raise ScheduleRunError(error.error_text, schedule_id=schedule_id, run_id=run_id)
 
     logger.info(
@@ -248,7 +267,7 @@ async def _resolve_credentials(ctx: RunContext) -> OboCredentials:
             service_id=schedule.service_id,
             status_code=exc.status_code,
         )
-        await _persist_credentials_error(run_id, schedule_id, error)
+        await _persist_stage_error(run_id, schedule_id, error)
         raise ScheduleRunError(str(exc), schedule_id=schedule_id, run_id=run_id) from exc
 
     logger.info(
@@ -260,6 +279,33 @@ async def _resolve_credentials(ctx: RunContext) -> OboCredentials:
     # Recorded from the row already loaded here, so conversation work never reads the schedule again.
     ctx.schedule_display_name = schedule.display_name
     return credentials
+
+
+async def _resolve_budget_or_fail(
+    ctx: RunContext, credentials: OboCredentials, properties: ScheduleProperties
+) -> BudgetResolution:
+    """Resolve the run's DIAL budget, failing the run at stage ``budget`` on a lookup failure.
+
+    On failure, persists a budget-stage run error (with the DIAL response) and raises
+    ScheduleRunError, so the target request is never sent and the retry policy is not consumed.
+    """
+    try:
+        return await resolve_budget(ctx, credentials, properties)
+    except BudgetResolutionError as exc:
+        error = RunError(
+            stage="budget",
+            error_text=str(exc),
+            budget_response={"status": exc.status_code, "body": exc.response_body},
+        )
+        logger.warning(
+            "budget_resolve_failed",
+            run_id=ctx.run_id,
+            schedule_id=ctx.schedule_id,
+            reason=str(exc),
+            status_code=exc.status_code,
+        )
+        await _persist_stage_error(ctx.run_id, ctx.schedule_id, error)
+        raise ScheduleRunError(str(exc), schedule_id=ctx.schedule_id, run_id=ctx.run_id) from exc
 
 
 async def execute_scheduled_job(schedule_id: str, **kwargs: Any) -> None:
@@ -298,7 +344,8 @@ async def execute_run(ctx: RunContext, snapshot: dict[str, Any]) -> None:
     Shared by the worker's scheduled dispatch and the API's on-demand run endpoint, so both
     produce identical run records. The caller owns the ``in_progress`` row and decides which
     HTTP client and default timeout the run uses (via ``ctx``); this function resolves the
-    owner's on-behalf-of credentials, dispatches the target under the schedule's timeout and
+    owner's on-behalf-of credentials, resolves the run's DIAL budget once (reused by every
+    attempt), dispatches the target under the schedule's timeout and
     retry policy, writes the terminal status/result, and — for opted-in chat completion
     schedules — creates the DIAL conversation.
 
@@ -323,6 +370,13 @@ async def execute_run(ctx: RunContext, snapshot: dict[str, Any]) -> None:
             raise err from exc
 
         credentials = await _resolve_credentials(ctx)
+        resolution = await _resolve_budget_or_fail(ctx, credentials, properties)
+        ctx.resolved_budget = resolution.budget
+        # Every later log line of the run -- retries and executors included -- carries the budget.
+        bind_contextvars(resolved_budget=resolution.budget)
+        logger.info("budget_resolved", run_id=run_id, schedule_id=schedule_id, source=resolution.source)
+        if resolution.budget is not None:
+            await _persist_resolved_budget(run_id, schedule_id, resolution.budget)
         await _resolve_conversation_location(ctx, credentials, properties)
 
         executor = resolve_executor(properties.target_type)

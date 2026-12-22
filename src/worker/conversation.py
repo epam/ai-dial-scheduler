@@ -25,6 +25,7 @@ from src.lib.schemas.run import RunContext
 from src.lib.schemas.schedule import ScheduleProperties
 from src.lib.settings import get_settings
 from src.lib.utils.logging import logger
+from src.worker.bucket import get_run_bucket
 from src.worker.clients import HttpClientProvider
 
 
@@ -290,8 +291,8 @@ async def resolve_conversation_location(
     Combines the schedule's display name (recorded on ``ctx`` by credential resolution, so the
     schedule is not read again) with the owner's bucket, so the conversation id can be sent as
     ``X-CONVERSATION-ID`` on every attempt and the conversation saved at that same location after
-    the run. Raises ``ConversationCreationError`` when any input is missing; the caller treats this
-    as non-fatal.
+    the run. Raises ``ConversationCreationError`` when any input is missing, or ``DialServiceError``
+    from the bucket lookup; the caller treats both as non-fatal.
 
     Args:
         ctx: The run context (run/schedule ids and the schedule's display name).
@@ -302,8 +303,9 @@ async def resolve_conversation_location(
         The run's conversation location.
 
     Raises:
-        ConversationCreationError: On an unusable ``payload.model``, a display name that was not
-            recorded, or a failed bucket lookup.
+        ConversationCreationError: On an unusable ``payload.model`` or a display name that was not
+            recorded.
+        DialServiceError: On a failed bucket lookup.
     """
     raw_deployment = properties.payload.get("model")
     # payload is dict[str, Any] and this value is path-facing, so a non-string would otherwise
@@ -324,7 +326,7 @@ async def resolve_conversation_location(
         raise ConversationCreationError(f"schedule display name not loaded: {ctx.schedule_id}")
 
     client = DialClient(ctx.http_client or HttpClientProvider().client, get_settings().dial_url)
-    bucket = await client.get_bucket(credentials)
+    bucket = await get_run_bucket(ctx, client, credentials)
     location = ConversationLocation(
         deployment_id=deployment,
         bucket=bucket,

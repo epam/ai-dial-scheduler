@@ -215,3 +215,42 @@ class TestRunListItemErrorText:
 
         assert item.error_text == "boom"
         assert item.model_dump()["error_text"] == "boom"
+
+
+class TestRunContextResolvedBudget:
+    """RunContext carries the budget resolved once per run (feature 046)."""
+
+    def test_defaults_to_none(self):
+        from src.lib.schemas.run import RunContext
+
+        ctx = RunContext(run_id="run-1", schedule_id="sched-1")
+        assert ctx.resolved_budget is None
+
+    def test_value_set_after_construction_is_kept(self):
+        from src.lib.schemas.run import RunContext
+
+        ctx = RunContext(run_id="run-1", schedule_id="sched-1")
+        ctx.resolved_budget = "team-a"
+        assert ctx.resolved_budget == "team-a"
+
+
+class TestRunErrorBudgetStage:
+    def test_accepts_budget_stage_with_response(self):
+        from src.lib.schemas.credentials import RunError
+
+        error = RunError(stage="budget", error_text="down", budget_response={"status": 503, "body": "x"})
+        assert error.budget_response == {"status": 503, "body": "x"}
+
+    def test_budget_response_defaults_to_none(self):
+        from src.lib.schemas.credentials import RunError
+
+        assert RunError(stage="credentials", error_text="x").budget_response is None
+
+    def test_rejects_unknown_stage(self):
+        from pydantic import ValidationError
+        import pytest
+
+        from src.lib.schemas.credentials import RunError
+
+        with pytest.raises(ValidationError):
+            RunError(stage="other", error_text="x")

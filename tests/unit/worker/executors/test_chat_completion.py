@@ -517,3 +517,32 @@ class TestConversationHeaderOnTheWire:
 
         assert captured[0].headers["x-conversation-id"] == conversation_id_for(location)
         assert captured[0].headers.get_list("x-conversation-id") == [conversation_id_for(location)]
+
+
+_STREAM_PAYLOAD = {"model": "gpt-4", "messages": [{"role": "user", "content": "hi"}], "stream": True}
+
+
+class TestChatCompletionExecutorBudgetHeader:
+    @pytest.mark.parametrize("streaming", [False, True])
+    async def test_sends_budget_header_when_resolved(self, mocker, streaming):
+        mock_client_cls, mock_instance = _mock_azure(mocker)
+        props = make_properties(payload=_STREAM_PAYLOAD) if streaming else make_properties()
+
+        with structlog.testing.capture_logs():
+            await ChatCompletionExecutor().execute(make_ctx(resolved_budget="team-a"), CREDS, props)
+
+        method = mock_instance.chat.completions.stream if streaming else mock_instance.chat.completions.create
+        assert method.call_args.kwargs["extra_headers"] == {"X-DIAL-BUDGET": "team-a"}
+        assert mock_client_cls.call_args.kwargs["api_key"] == "obo-token"
+
+    @pytest.mark.parametrize("streaming", [False, True])
+    async def test_no_budget_header_when_not_resolved(self, mocker, streaming):
+        mock_client_cls, mock_instance = _mock_azure(mocker)
+        props = make_properties(payload=_STREAM_PAYLOAD) if streaming else make_properties()
+
+        with structlog.testing.capture_logs():
+            await ChatCompletionExecutor().execute(CTX, CREDS, props)
+
+        method = mock_instance.chat.completions.stream if streaming else mock_instance.chat.completions.create
+        assert method.call_args.kwargs["extra_headers"] == {}
+        assert mock_client_cls.call_args.kwargs["api_key"] == "obo-token"

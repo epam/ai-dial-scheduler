@@ -341,6 +341,7 @@ The `api` service runs the FastAPI application.
 | `RUN_MIGRATIONS_ON_START` | `false` | No | When truthy (`true`/`1`), run `alembic upgrade head` before the api starts; aborts startup on failure. Alternative to the standalone `migrations` service |
 | `DIAL_URL` | — | Yes | Base URL of the DIAL platform. Also the base of the default `properties.url` for `chat_completion` (`{DIAL_URL}/openai/`) and `responses` (`{DIAL_URL}/openai/v1`) schedules that omit it |
 | `DIAL_API_KEY` | — | Yes | API key for authenticating with DIAL |
+| `USER_PREFERENCES_PATH` | `/v1/files/{user_bucket}/.client_data/.user-config.json` | No | DIAL path of the owner's user preferences file, read for `scheduler.budget` by on-demand runs of schedules with `properties.dial` but no budget. Must start with `/` and contain `{user_bucket}` as its only placeholder; otherwise the service fails to start |
 | `PORT` | `5000` | No | HTTP port to listen on |
 | `LOG_LEVEL` | `INFO` | No | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `APP_NAME` | `aidial-scheduler` | No | Application name reported in traces and logs |
@@ -386,6 +387,7 @@ The `worker` service runs the APScheduler background process that executes sched
 | `RUN_MIGRATIONS_ON_START` | `false` | No | When truthy (`true`/`1`), run `alembic upgrade head` before the worker starts; aborts startup on failure. Alternative to the standalone `migrations` service |
 | `DIAL_URL` | — | Yes | Base URL of the DIAL platform |
 | `DIAL_API_KEY` | — | Yes | API key for authenticating with DIAL |
+| `USER_PREFERENCES_PATH` | `/v1/files/{user_bucket}/.client_data/.user-config.json` | No | DIAL path of the owner's user preferences file, read for `scheduler.budget` by runs of schedules with `properties.dial` but no budget. Must start with `/` and contain `{user_bucket}` as its only placeholder; otherwise the service fails to start |
 | `LOG_LEVEL` | `INFO` | No | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `APP_NAME` | `aidial-scheduler` | No | Application name reported in traces and logs |
 | `NOOP_INTERVAL_SECONDS` | `60` | No | Interval in seconds between scheduler heartbeat no-ops |

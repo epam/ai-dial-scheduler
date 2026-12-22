@@ -6,7 +6,16 @@ import unicodedata
 import zoneinfo
 
 from apscheduler.triggers.cron import CronTrigger
-from pydantic import AnyHttpUrl, BaseModel, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from src.lib.constants import (
     DEFAULT_CHAT_COMPLETION_URL_PATH,
@@ -53,6 +62,40 @@ _TIMEZONE_DESCRIPTION = (
     "as 'Europe/Kiev', and it is returned exactly as sent. UTC offsets such as '+02:00' are rejected. "
     "Update replaces the whole schedule, so omitting timezone on update resets it to 'UTC'."
 )
+
+# 1-256 printable ASCII characters with no leading or trailing whitespace: anything else either
+# misleads auditing (trimmed values) or cannot be sent as an HTTP header value at all.
+_BUDGET_PATTERN = r"^[\x21-\x7E](?:[\x20-\x7E]{0,254}[\x21-\x7E])?$"
+_BUDGET_RE = re.compile(_BUDGET_PATTERN)
+
+_BUDGET_DESCRIPTION = (
+    "DIAL budget to bill every run to, sent as the `X-DIAL-BUDGET` header on each target request. "
+    "1-256 printable ASCII characters, no leading or trailing whitespace. Null or omitted means "
+    "each run uses the owner's DIAL user preference `scheduler.budget`."
+)
+
+_DIAL_DESCRIPTION = (
+    "DIAL budget settings for the schedule's runs; applies to every target type. Omit it or set it "
+    'to null for no budget. Set `{"budget": "x"}` to bill every run to DIAL budget `x` through the '
+    '`X-DIAL-BUDGET` header. Set `{}` (or `{"budget": null}`) to read the owner\'s DIAL user '
+    "preference `scheduler.budget` at the start of each run; if that preference is unset the run has "
+    "no budget. The budget header replaces a same-named `extra_headers` entry."
+)
+
+
+def is_valid_budget(value: object) -> bool:
+    """Whether ``value`` is acceptable as a DIAL budget.
+
+    Applies the same rule as ``DialProperties.budget``, so values read from user preferences are
+    held to the format enforced on schedules.
+
+    Args:
+        value: Any value; non-strings are never valid.
+
+    Returns:
+        ``True`` when ``value`` is a string matching the budget format.
+    """
+    return isinstance(value, str) and _BUDGET_RE.fullmatch(value) is not None
 
 
 @cache
@@ -157,6 +200,19 @@ class RetryPolicy(BaseModel):
         return v
 
 
+class DialProperties(BaseModel):
+    """DIAL-specific run settings of a schedule.
+
+    Attributes:
+        budget: Explicit DIAL budget for every run, or ``None`` to use the owner's preference.
+    """
+
+    # A misspelt key would otherwise silently mean "use the owner's preference" and change billing.
+    model_config = ConfigDict(extra="forbid")
+
+    budget: str | None = Field(default=None, pattern=_BUDGET_PATTERN, description=_BUDGET_DESCRIPTION)
+
+
 class ScheduleProperties(BaseModel):
     """Target call properties; validation rules depend on target_type."""
 
@@ -205,6 +261,7 @@ class ScheduleProperties(BaseModel):
             "best-effort: a failure is logged and never fails the run."
         ),
     )
+    dial: DialProperties | None = Field(default=None, description=_DIAL_DESCRIPTION)
 
     @field_validator("url")
     @classmethod

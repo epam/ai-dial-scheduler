@@ -447,3 +447,29 @@ class TestResponsesExecutorIdleTimeout:
                 await ResponsesExecutor().execute(ctx, CREDS, make_stream_properties())
 
         assert exc_info.value.status_code is None
+
+
+class TestResponsesExecutorBudgetHeader:
+    @pytest.mark.parametrize("streaming", [False, True])
+    async def test_sends_budget_header_when_resolved(self, mocker, streaming):
+        mock_client_cls, mock_instance, _ = _mock_client(mocker)
+        props = make_stream_properties() if streaming else make_properties()
+
+        with structlog.testing.capture_logs():
+            await ResponsesExecutor().execute(make_ctx(resolved_budget="team-a"), CREDS, props)
+
+        method = mock_instance.responses.stream if streaming else mock_instance.responses.create
+        assert method.call_args.kwargs["extra_headers"] == {"X-DIAL-BUDGET": "team-a"}
+        assert mock_client_cls.call_args.kwargs["api_key"] == "obo-token"
+
+    @pytest.mark.parametrize("streaming", [False, True])
+    async def test_no_budget_header_when_not_resolved(self, mocker, streaming):
+        mock_client_cls, mock_instance, _ = _mock_client(mocker)
+        props = make_stream_properties() if streaming else make_properties()
+
+        with structlog.testing.capture_logs():
+            await ResponsesExecutor().execute(CTX, CREDS, props)
+
+        method = mock_instance.responses.stream if streaming else mock_instance.responses.create
+        assert method.call_args.kwargs["extra_headers"] == {}
+        assert mock_client_cls.call_args.kwargs["api_key"] == "obo-token"

@@ -12,7 +12,8 @@ Represents the task run configuration and has the following structure:
     "create_conversation": "bool",
     "timeout": "number|null",
     "idle_timeout": "number|null",
-    "retry": {"interval_sequence": [2, 5], "retryable_errors": [500, 502]}
+    "retry": {"interval_sequence": [2, 5], "retryable_errors": [500, 502]},
+    "dial": {"budget": "str|null"} | null
 }
 
 The structure is restricted by the API, which is the only place where changes may
@@ -100,6 +101,22 @@ occur; it is not enforced by the database.
   seconds whose length is the number of retries; `retryable_errors` is a non-empty list of HTTP
   status codes (100–599). A failed attempt is retried only when its status code is in that list.
   Timeouts of either kind carry no status code and are therefore always terminal.
+- `dial` — type: nullable object, allowed for every `target_type`. Selects the DIAL budget each run
+  is billed to:
+  - omitted or `null` — no budget; no lookup is made;
+  - `{"budget": "<value>"}` — every run is billed to `<value>`;
+  - `{}` or `{"budget": null}` — at the start of each run the owner's DIAL user preferences file
+    (`USER_PREFERENCES_PATH`, default `/v1/files/{user_bucket}/.client_data/.user-config.json`) is
+    read with the owner's on-behalf-of credentials and `scheduler.budget` is used. A missing file or
+    unset value means no budget; an invalid value is ignored with a warning; any other lookup
+    failure fails the run at stage `budget` before the target is called.
+
+  `budget` must be 1–256 printable ASCII characters (`0x20`–`0x7E`) with no leading or trailing
+  whitespace; preference values are held to the same rule. The resolved budget is sent as
+  `X-DIAL-BUDGET` on every attempt and replaces any `extra_headers` entry with that name in any
+  letter case; the per-user auth header still takes precedence over both. It is resolved once per
+  run, so a preference change applies from the next run. `dial` persists inside `schedules.kwargs`
+  with no migration; schedules stored before it existed have no `dial` key and run without a budget.
 
 Neither timeout is retryable, and neither requires a database migration — both persist inside the
 existing `schedules.kwargs` JSONB. A ceiling expiry logs as `attempt_timed_out` and an idle expiry

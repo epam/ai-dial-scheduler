@@ -48,12 +48,20 @@ class ScheduleRunRepository:
         await self._session.commit()
         return row
 
-    async def mark_credentials_error(self, run_id: str, error: RunError) -> ScheduleRun | None:
-        """Mark a run as error from a credentials-retrieval failure.
+    async def mark_stage_error(self, run_id: str, error: RunError) -> ScheduleRun | None:
+        """Mark a run as error from a failure before the target request was sent.
 
-        Stores the structured :class:`RunError` (``stage="credentials"`` plus the DIAL
-        lookup response) so the failure is distinguishable from a target-request error
-        (which keeps the plain ``{"error_text": ...}`` shape via :meth:`mark_error`).
+        Covers the ``credentials`` stage (OBO lookup) and the ``budget`` stage (user-preference
+        budget lookup). Stores the structured :class:`RunError` with the DIAL lookup response so
+        the failure is distinguishable from a target-request error (which keeps the plain
+        ``{"error_text": ...}`` shape via :meth:`mark_error`).
+
+        Args:
+            run_id: UUID string identifying the run to update.
+            error: The stage error to store as the run result.
+
+        Returns:
+            The updated ``ScheduleRun`` row, or ``None`` if not found.
         """
         row = await self._session.get(ScheduleRun, uuid.UUID(run_id))
         if row is None:
@@ -82,6 +90,27 @@ class ScheduleRunRepository:
         if row is None:
             return None
         row.conversation_id = conversation_id
+        await self._session.commit()
+        await self._session.refresh(row)
+        return row
+
+    async def set_resolved_budget(self, run_id: str, budget: str) -> ScheduleRun | None:
+        """Persist the DIAL budget resolved for a run on its existing record.
+
+        Written before the first attempt so that failed, cancelled or crashed runs keep it.
+        Does not alter ``status``, ``end_time``, or ``result``.
+
+        Args:
+            run_id: UUID string identifying the run to update.
+            budget: The resolved DIAL budget sent with the run's target requests.
+
+        Returns:
+            The updated ``ScheduleRun`` row, or ``None`` if not found.
+        """
+        row = await self._session.get(ScheduleRun, uuid.UUID(run_id))
+        if row is None:
+            return None
+        row.resolved_budget = budget
         await self._session.commit()
         await self._session.refresh(row)
         return row

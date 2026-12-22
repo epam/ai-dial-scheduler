@@ -1,8 +1,10 @@
 from functools import lru_cache
+import string
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from src.lib.constants import DEFAULT_USER_PREFERENCES_PATH
 from src.lib.db.enums import DbAuthMode, DbDriver
 
 
@@ -147,10 +149,34 @@ class Settings(BaseSettings):
     worker_liveness_staleness_seconds: float = 180.0
     worker_readiness_check_interval_seconds: float = 15.0
     client_channel_signin_timeout_seconds: float = 120.0
+    user_preferences_path: str = DEFAULT_USER_PREFERENCES_PATH
 
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     api_http: ApiHttpSettings = Field(default_factory=ApiHttpSettings)
     worker_http: WorkerHttpSettings = Field(default_factory=WorkerHttpSettings)
+
+    @field_validator("user_preferences_path")
+    @classmethod
+    def validate_user_preferences_path(cls, v: str) -> str:
+        """Require an absolute path whose only placeholder is ``{user_bucket}``.
+
+        Checked at startup so a bad value fails the service at boot rather than raising
+        ``KeyError``/``ValueError`` from ``str.format`` in the middle of a run.
+        """
+        error = "USER_PREFERENCES_PATH must start with '/' and contain '{user_bucket}' as its only placeholder"
+        if not v.startswith("/"):
+            raise ValueError(error)
+        try:
+            fields = [
+                (name, conversion, spec)
+                for _, name, spec, conversion in string.Formatter().parse(v)
+                if name is not None
+            ]
+        except ValueError as exc:
+            raise ValueError(error) from exc
+        if not fields or any(field != ("user_bucket", None, "") for field in fields):
+            raise ValueError(error)
+        return v
 
 
 @lru_cache

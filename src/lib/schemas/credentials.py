@@ -14,6 +14,7 @@ class OboCredentials(BaseModel):
 
 
 class RunError(BaseModel):
-    stage: Literal["credentials", "target"]
+    stage: Literal["credentials", "budget", "target"]
     error_text: str
     credentials_response: dict[str, Any] | None = None
+    budget_response: dict[str, Any] | None = None

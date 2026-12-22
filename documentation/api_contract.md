@@ -34,7 +34,8 @@ Request
     "payload": {},
     "extra_headers": {"tenant_id": "hcscd"},
     "api_version": "str",
-    "create_conversation": "bool"
+    "create_conversation": "bool",
+    "dial": {"budget": "str|null"}
   }
 }
 ```
@@ -135,6 +136,18 @@ schedule therefore shows up in DIAL Chat as one conversation per day, all titled
 `display_name` in the schedule's `.scheduler/{schedule_id}/` folder. See
 [Run isolation](./properties.md#run-isolation).
 
+**DIAL budget.** `properties.dial` (optional, any `target_type`) selects the DIAL budget runs are
+billed to, sent as the `X-DIAL-BUDGET` header on every attempt:
+- omitted or `null` — no budget;
+- `{"budget": "<value>"}` — every run is billed to `<value>`;
+- `{}` or `{"budget": null}` — each run reads the owner's DIAL user preference `scheduler.budget`
+  when it starts; if that is unset the run has no budget.
+
+`budget` must be 1–256 printable ASCII characters with no leading or trailing whitespace; any other
+value is rejected with `422` at `body.properties.dial.budget` and nothing is persisted. `GET`
+responses return `dial` as stored (`null` or `{"budget": <value or null>}`); schedules created
+before this field have no `dial` key. See [properties.md](./properties.md).
+
 Creating a schedule for a `service_id` the caller is not currently signed in to is rejected with
 **403** before any row is written — see [Sign-In Status](#sign-in-status) below. This is a
 separate, earlier check than the run-time OBO failure described above: a **403** here means the
@@ -174,7 +187,8 @@ Request
     "payload": {},
     "extra_headers": {"tenant_id": "hcscd"},
     "api_version": "str",
-    "create_conversation": "bool"
+    "create_conversation": "bool",
+    "dial": {"budget": "str|null"}
   }
 }
 ```
@@ -324,9 +338,12 @@ Returns **202** with the newly created run:
   "start_time": "datetime",
   "end_time": null,
   "conversation_id": null,
-  "error_text": null
+  "error_text": null,
+  "resolved_budget": null
 }
 ```
+
+`resolved_budget` is always `null` here: the run has only just been created.
 
 The response is sent as soon as the run row exists; execution continues in the background
 **inside the API service** — the worker is not involved. Poll
@@ -338,7 +355,7 @@ run; see [properties.md](./properties.md)).
 The run is recorded exactly like a scheduled fire: same `in_progress` → `success`/`error`
 transitions, same `schedule_snapshot`, same retry policy and timeout, and the same
 `stage: "credentials"` result shape when the owner's on-behalf-of credentials cannot be
-obtained. Unlike create/update there is **no synchronous sign-in check** — a credentials
+obtained, and the same `stage: "budget"` shape when the owner's DIAL user preferences cannot be read. Unlike create/update there is **no synchronous sign-in check** — a credentials
 failure is reported on the run, not on this request, which only says whether the run was
 accepted.
 
@@ -369,7 +386,8 @@ GET /schedules/{schedule_id}/runs
       "start_time": "datetime",
       "end_time": "datetime|none",
       "conversation_id": "string|none",
-      "error_text": "string|none"
+      "error_text": "string|none",
+      "resolved_budget": "string|none"
     }
   ],
   "next": "/schedules/{schedule_id}/runs?limit=20&offset=60",
@@ -396,15 +414,28 @@ GET /schedules/{schedule_id}/runs/{run_id}
     "display_name": "",
     "trigger": {},
     "properties": {}
-  }
+  },
+  "conversation_id": "str|null",
+  "resolved_budget": "str|null"
 }
 ```
+
+`resolved_budget` (list items and details) is the DIAL budget sent as `X-DIAL-BUDGET` with this
+run's target requests. It is `null` when the run had no budget, failed before or during budget
+resolution, or predates the feature. It is recorded before the first attempt, so a run whose
+target failed still shows it.
 
 For a failed run, `result` distinguishes *why* it failed via a `stage` key:
 - `{"stage": "credentials", "error_text": "...", "credentials_response": {...}}` — the worker
   could not obtain on-behalf-of credentials for the schedule's owner/`service_id` before dispatch
   (e.g. the owner has not signed in to the external service); `credentials_response` carries the
   DIAL lookup response. The target endpoint was never called and no retries were attempted.
+  The result also carries `"budget_response": null` (an additive key).
+- `{"stage": "budget", "error_text": "...", "credentials_response": null, "budget_response":
+  {"status": 503, "body": "..."}}` — the schedule has `properties.dial` without a budget and the
+  owner's DIAL user preferences could not be read (a status other than 404, a transport failure —
+  `status` is then `null` —, a body that is not a JSON object, or a failed bucket lookup). The
+  target endpoint was never called and no retries were attempted.
 - `{"error_text": "..."}` (no `stage` key) — the target request itself failed after credentials
   were successfully obtained; this is the pre-existing shape and follows the schedule's retry
   policy.

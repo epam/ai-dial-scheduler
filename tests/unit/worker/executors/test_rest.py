@@ -247,3 +247,43 @@ class TestRestExecutorTimeout:
             await executor.execute(CTX, CREDS, props)
 
         assert "timeout" not in mock_client.request.call_args.kwargs
+
+
+class TestRestExecutorBudgetHeader:
+    async def test_sends_budget_header_when_resolved(self, mock_client):
+        ctx = RunContext(run_id=RUN_ID, schedule_id=SCHEDULE_ID, resolved_budget="team-a")
+
+        with structlog.testing.capture_logs():
+            await RestExecutor().execute(ctx, CREDS, make_properties())
+
+        headers = mock_client.request.call_args.kwargs["headers"]
+        assert headers["X-DIAL-BUDGET"] == "team-a"
+
+    async def test_no_budget_header_when_not_resolved(self, mock_client):
+        with structlog.testing.capture_logs():
+            await RestExecutor().execute(CTX, CREDS, make_properties())
+
+        headers = mock_client.request.call_args.kwargs["headers"]
+        assert not any(key.lower() == "x-dial-budget" for key in headers)
+
+    async def test_obo_header_still_overrides_same_named_extra_header(self, mock_client):
+        ctx = RunContext(run_id=RUN_ID, schedule_id=SCHEDULE_ID, resolved_budget="team-a")
+        creds = OboCredentials(header_name="Api-Key", header_value=SecretStr("obo-wins"))
+        props = make_properties(extra_headers={"Api-Key": "stale", "x-dial-budget": "manual"})
+
+        with structlog.testing.capture_logs():
+            await RestExecutor().execute(ctx, creds, props)
+
+        headers = mock_client.request.call_args.kwargs["headers"]
+        assert headers["Api-Key"] == "obo-wins"
+        assert headers["X-DIAL-BUDGET"] == "team-a"
+        assert "x-dial-budget" not in headers
+
+    async def test_custom_budget_header_sent_unchanged_without_resolved_budget(self, mock_client):
+        props = make_properties(extra_headers={"X-DIAL-BUDGET": "manual"})
+
+        with structlog.testing.capture_logs():
+            await RestExecutor().execute(CTX, CREDS, props)
+
+        headers = mock_client.request.call_args.kwargs["headers"]
+        assert headers["X-DIAL-BUDGET"] == "manual"

@@ -153,6 +153,22 @@ _SCHEDULE_EXAMPLES = {
             },
         },
     },
+    "with_budget": {
+        "summary": "Bill runs to a DIAL budget",
+        "value": {
+            "display_name": "Nightly summary on the team budget",
+            "service_id": "dial-native",
+            "trigger": {"cron": {"fields": {"hour": 2, "minute": 0}}},
+            "properties": {
+                "target_type": "chat_completion",
+                "url": "http://dial-core.dial.svc.cluster.local/openai/",
+                "payload": {"messages": [{"role": "user", "content": "Summarize"}], "model": "gpt-4o"},
+                "api_version": "2025-01-01-preview",
+                # {} instead would bill each run to the owner's `scheduler.budget` DIAL preference.
+                "dial": {"budget": "team-a"},
+            },
+        },
+    },
 }
 
 
@@ -351,6 +367,9 @@ async def run_schedule_now(
     conversation is created for chat completion schedules that opted into
     `properties.create_conversation`.
 
+    `conversation_id` and `resolved_budget` are always `null` in this response: the budget is
+    resolved by the run itself, so poll the run details to see which budget it was billed to.
+
     The run uses the schedule's stored definition exactly as a scheduled fire would; there is
     no request body and nothing can be overridden. The schedule's own timetable is untouched,
     so `next_run_time` does not move and the next scheduled fire still happens as planned.
@@ -374,6 +393,7 @@ async def run_schedule_now(
         start_time=run.created_at,
         end_time=run.end_time,
         conversation_id=run.conversation_id,
+        resolved_budget=run.resolved_budget,
     )
 
 

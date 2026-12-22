@@ -162,15 +162,18 @@ class DialClient:
     async def get_bucket(self, credentials: OboCredentials) -> str:
         """Resolve the caller's DIAL storage bucket id via GET {base_url}/v1/bucket.
 
+        Shared by conversation creation (best-effort, after the run) and budget resolution
+        (before the run, where a failure fails the run at stage ``budget``).
+
         Args:
             credentials: The run owner's on-behalf-of credentials.
 
         Returns:
-            The bucket id used to build conversation storage paths.
+            The owner's bucket id.
 
         Raises:
-            ConversationCreationError: On any non-2xx, transport error, or a body missing
-                ``bucket``. Callers treat this as non-fatal: the run proceeds without a conversation.
+            DialServiceError: On any non-2xx, transport error, or a body missing ``bucket``.
+                Carries the response status (``None`` for transport errors) and body.
         """
         url = f"{self._base_url}{BUCKET_PATH}"
         headers = {credentials.header_name: credentials.header_value.get_secret_value()}
@@ -178,14 +181,53 @@ class DialClient:
             response = await self._http_client.get(url, headers=headers)
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            raise ConversationCreationError(f"bucket request failed with status {exc.response.status_code}") from exc
+            raise DialServiceError(
+                f"bucket request failed with status {exc.response.status_code}",
+                status_code=exc.response.status_code,
+                response_body=_safe_body(exc.response),
+            ) from exc
         except httpx.HTTPError as exc:
-            raise ConversationCreationError(f"bucket request failed: {exc}") from exc
+            raise DialServiceError(f"bucket request failed: {exc}") from exc
 
         body = _safe_body(response)
         if not isinstance(body, dict) or not body.get("bucket"):
-            raise ConversationCreationError("bucket response missing 'bucket'")
+            raise DialServiceError("bucket response missing 'bucket'", status_code=response.status_code)
         return str(body["bucket"])
+
+    async def get_user_preferences(self, credentials: OboCredentials, path: str) -> dict[str, Any] | None:
+        """Read the owner's DIAL user preferences file via GET {base_url}{path}.
+
+        Args:
+            credentials: The run owner's on-behalf-of credentials.
+            path: The already-encoded request path of the preferences file.
+
+        Returns:
+            The parsed JSON object, or ``None`` when the file does not exist (404).
+
+        Raises:
+            DialServiceError: On any other non-2xx, a transport error, or a 2xx body that is not
+                a JSON object. Carries the response status (``None`` for transport errors) and body.
+        """
+        url = f"{self._base_url}{path}"
+        headers = {credentials.header_name: credentials.header_value.get_secret_value()}
+        try:
+            response = await self._http_client.get(url, headers=headers)
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == httpx.codes.NOT_FOUND:
+                return None
+            raise DialServiceError(
+                f"user preferences request failed with status {exc.response.status_code}",
+                status_code=exc.response.status_code,
+                response_body=_safe_body(exc.response),
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise DialServiceError(f"user preferences request failed: {exc}") from exc
+
+        body = _safe_body(response)
+        if not isinstance(body, dict):
+            raise DialServiceError("user preferences is not a JSON object", status_code=response.status_code)
+        return body
 
     async def get_application(self, credentials: OboCredentials, application_id: str) -> ApplicationDetails:
         """Fetch application details to resolve the underlying model ``reference``.

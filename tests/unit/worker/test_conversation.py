@@ -13,7 +13,7 @@ from src.lib.constants import (
     CONVERSATION_TITLE_FALLBACK,
 )
 from src.lib.db.enums import TargetType
-from src.lib.exceptions.errors import ConversationCreationError
+from src.lib.exceptions.errors import ConversationCreationError, DialServiceError
 from src.lib.schemas.conversation import (
     ApplicationDetails,
     ConversationBuildInput,
@@ -564,6 +564,15 @@ class TestResolveConversationLocation:
         mock_dial.get_bucket.assert_awaited_once()
         assert mock_dial.get_bucket.call_args.args[0] is creds
 
+    async def test_bucket_cached_by_budget_resolution_is_reused(self, mock_dial):
+        ctx = make_ctx()
+        ctx.user_bucket = BUCKET
+
+        location = await resolve_conversation_location(ctx, make_creds(), make_properties())
+
+        assert location.bucket == BUCKET
+        mock_dial.get_bucket.assert_not_awaited()
+
     async def test_display_name_comes_from_the_run_context(self, mock_dial):
         location = await resolve_conversation_location(
             make_ctx(schedule_display_name="Щоденний звіт"), make_creds(), make_properties()
@@ -628,10 +637,10 @@ class TestResolveConversationLocation:
         assert not hasattr(conversation_module, "ScheduleRepository")
         assert not hasattr(conversation_module, "Database")
 
-    async def test_bucket_failure_raises(self, mock_dial):
-        mock_dial.get_bucket.side_effect = ConversationCreationError("bucket request failed with status 503")
+    async def test_bucket_failure_propagates_dial_service_error(self, mock_dial):
+        mock_dial.get_bucket.side_effect = DialServiceError("bucket request failed with status 503", status_code=503)
 
-        with pytest.raises(ConversationCreationError, match="bucket"):
+        with pytest.raises(DialServiceError, match="bucket"):
             await resolve_conversation_location(make_ctx(), make_creds(), make_properties())
 
     async def test_display_name_not_recorded_raises_before_the_bucket_lookup(self, mock_dial):

@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 import uuid
 
@@ -548,6 +549,7 @@ def make_run_row(run_id: uuid.UUID | None = None, snapshot: dict | None = None):
     run.created_at = datetime.now(UTC)
     run.end_time = None
     run.conversation_id = None
+    run.resolved_budget = None
     run.schedule_snapshot = snapshot if snapshot is not None else {"target_type": "rest", "url": "https://e.com"}
     return run
 
@@ -787,3 +789,65 @@ class TestCreateScheduleWithCrons:
         assert response.status_code == 422
         locations = [tuple(error["loc"]) for error in response.json()["detail"]]
         assert all(loc[:4] == ("body", "trigger", "crons", 1) for loc in locations)
+
+
+_VALID_PROPERTIES: dict[str, Any] = dict(VALID_REQUEST["properties"])  # type: ignore[arg-type]
+_BUDGET_REQUEST = {**VALID_REQUEST, "properties": {**_VALID_PROPERTIES, "dial": {"budget": "team-a"}}}
+
+
+class TestScheduleDialBudget:
+    """properties.dial on create/update (feature 046, US1)."""
+
+    def test_create_with_budget_forwards_and_echoes_it(self, client, mock_service):
+        stored = _BUDGET_REQUEST["properties"]
+        mock_service.create.return_value = make_response().model_copy(update={"properties": stored})
+
+        response = client.post("/v1/schedules/", json=_BUDGET_REQUEST)
+
+        assert response.status_code == 201
+        forwarded = mock_service.create.await_args[0][0].properties.model_dump(mode="json")
+        assert forwarded["dial"] == {"budget": "team-a"}
+        assert response.json()["properties"]["dial"] == {"budget": "team-a"}
+
+    def test_update_with_budget_forwards_and_echoes_it(self, client, mock_service):
+        stored = _BUDGET_REQUEST["properties"]
+        mock_service.update.return_value = make_response().model_copy(update={"properties": stored})
+
+        response = client.put("/v1/schedules/test-uuid", json=_BUDGET_REQUEST)
+
+        assert response.status_code == 200
+        forwarded = mock_service.update.await_args[0][1].properties.model_dump(mode="json")
+        assert forwarded["dial"] == {"budget": "team-a"}
+        assert response.json()["properties"]["dial"] == {"budget": "team-a"}
+
+    def test_invalid_budget_is_422_at_dial_budget(self, client, mock_service):
+        bad = {**VALID_REQUEST, "properties": {**_VALID_PROPERTIES, "dial": {"budget": " a"}}}
+
+        response = client.post("/v1/schedules/", json=bad)
+
+        assert response.status_code == 422
+        assert [error["loc"] for error in response.json()["detail"]] == [["body", "properties", "dial", "budget"]]
+        mock_service.create.assert_not_awaited()
+
+    def test_openapi_describes_dial(self, client):
+        schemas = client.get("/openapi.json").json()["components"]["schemas"]
+
+        description = schemas["ScheduleProperties"]["properties"]["dial"]["description"]
+        assert "{}" in description
+        assert "scheduler.budget" in description
+        assert "omit" in description.lower()
+
+    def test_with_budget_example_is_present(self):
+        from src.api.v1.endpoints.schedules import _SCHEDULE_EXAMPLES
+
+        assert _SCHEDULE_EXAMPLES["with_budget"]["value"]["properties"]["dial"] == {"budget": "team-a"}
+
+
+class TestRunScheduleNowResolvedBudget:
+    def test_run_now_returns_null_resolved_budget(self, client, mock_run_service):
+        mock_run_service.create_on_demand_run.return_value = make_run_row()
+
+        response = client.post("/v1/schedules/sched-1/run")
+
+        assert response.status_code == 202
+        assert response.json()["resolved_budget"] is None

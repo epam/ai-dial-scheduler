@@ -34,3 +34,10 @@
 - result: json
 - schedule_id: str <- FK to schedules.id (on delete protect)
 - schedule_snapshot: json <- store schedule's display name, trigger and kwargs
+- conversation_id: str | None <- addressable DIAL conversation id created for the run; NULL when
+  no conversation was created
+- resolved_budget: str | None <- VARCHAR(256) NULL; the DIAL budget sent as `X-DIAL-BUDGET` with
+  the run's target requests, written once before the first attempt (so failed runs keep it). NULL
+  when the run had no budget, failed before or during budget resolution, the value could not be
+  persisted (logged as `resolved_budget_persist_failed`), or the run predates this column (no
+  backfill)

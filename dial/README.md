@@ -24,6 +24,21 @@ There are two default DIAL users pre-defined in Keycloak:
 |user|dial|Has only basic access to DIAL Chat|
 |dial|dial|Has admin access to DIAL Chat|
 
+## Budgets (spending limits)
+
+`core/config-template.json` sets `spendingLimits` to `shadow` mode with `autoBudgetSelection: true`. Policies and
+policy assignments can't be defined in `config.json` (Core manages them only through its API), so the one-shot
+`core-init` service runs `init/budgets.sh` after core is healthy. It gives the `user` test user two budgets:
+
+|`X-DIAL-BUDGET`|Policy|Priority|Limit (day / month)|
+|---|---|---|---|
+|`ORG/user-primary`|`scheduler-primary`|10|10 / 200|
+|`ORG/user-secondary`|`scheduler-secondary`|20|5 / 50|
+
+The PUTs are idempotent: reseed with `docker compose up core-init`. Check with `GET /v1/user/budgets` using the
+user's token. Mode is `shadow`, not `enforce`, because `enforce` stops Core from starting while the file API keys
+have no budget.
+
 ## Offline credentials (DIAL-native external services)
 
 The scheduler runs schedules as their owner while nobody is present, which needs a per-user

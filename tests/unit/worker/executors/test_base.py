@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
+import copy
 import time
 
 import httpx
@@ -7,7 +8,7 @@ import pytest
 
 from src.lib.exceptions.errors import ScheduleRunError, StreamIdleTimeoutError
 from src.lib.schemas.run import RunContext
-from src.worker.executors.base import build_timeout, iterate_with_idle_timeout
+from src.worker.executors.base import build_target_headers, build_timeout, iterate_with_idle_timeout
 
 
 CTX = RunContext(run_id="run-1", schedule_id="sched-1")
@@ -111,3 +112,34 @@ class TestIterateWithIdleTimeout:
             yield
 
         assert [item async for item in iterate_with_idle_timeout(empty(), 1.0, CTX)] == []
+
+
+class TestBuildTargetHeaders:
+    def test_without_budget_returns_equal_copy_including_custom_budget_header(self):
+        extra = {"x-dial-budget": "manual", "X-Custom": "v"}
+
+        result = build_target_headers(extra, None)
+
+        assert result == extra
+        assert result is not extra
+
+    def test_with_budget_sets_single_canonical_header(self):
+        extra = {"x-dial-budget": "a", "X-Dial-Budget": "b", "X-Custom": "v"}
+
+        result = build_target_headers(extra, "team-a")
+
+        budget_keys = [key for key in result if key.lower() == "x-dial-budget"]
+        assert budget_keys == ["X-DIAL-BUDGET"]
+        assert result["X-DIAL-BUDGET"] == "team-a"
+        assert result["X-Custom"] == "v"
+
+    def test_with_budget_and_no_custom_headers(self):
+        assert build_target_headers({}, "team-a") == {"X-DIAL-BUDGET": "team-a"}
+
+    def test_input_is_not_mutated(self):
+        extra = {"x-dial-budget": "a", "X-Custom": "v"}
+        snapshot = copy.deepcopy(extra)
+
+        build_target_headers(extra, "team-a")
+
+        assert extra == snapshot

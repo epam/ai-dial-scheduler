@@ -45,6 +45,10 @@ class RunContext(BaseModel):
     ``conversation_id`` is the id the chat completion executor sends as ``X-CONVERSATION-ID``. It is
     left unset when the location is unknown or the encoded id is too long for a header, in which
     case the conversation is still saved but the request carries no header.
+    ``resolved_budget`` is set once per run by ``execute_run`` after budget resolution; executors
+    read it to emit the DIAL budget header instead of reading ``properties.dial``.
+    ``user_bucket`` caches the owner's DIAL bucket for the run, so budget resolution and conversation
+    location share a single ``/v1/bucket`` lookup.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -58,6 +62,8 @@ class RunContext(BaseModel):
     schedule_display_name: str | None = None
     conversation_id: str | None = None
     conversation_location: ConversationLocation | None = None
+    resolved_budget: str | None = None
+    user_bucket: str | None = None
 
 
 class RunListItem(BaseModel):
@@ -67,6 +73,7 @@ class RunListItem(BaseModel):
     end_time: datetime | None
     conversation_id: str | None = None
     error_text: str | None = None
+    resolved_budget: str | None = None
 
 
 class RunScheduleSummary(BaseModel):
@@ -83,3 +90,4 @@ class RunResponse(BaseModel):
     result: dict[str, Any] | None
     schedule: RunScheduleSummary
     conversation_id: str | None = None
+    resolved_budget: str | None = None

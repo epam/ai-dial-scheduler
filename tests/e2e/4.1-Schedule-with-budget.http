@@ -1,0 +1,376 @@
+### Variables
+@baseUrl = {{dial_url}}/v1/deployments/applications/{{app_id}}/route
+
+### Run 0-Init.http first: both sign-in decisions must already be recorded.
+###
+### Budgets come from dial/init/budgets.sh (see dial/README.md "Budgets"): the test user owns
+### ORG/user-primary and ORG/user-secondary. Core runs spending limits in shadow mode, so check the
+### X-DIAL-BUDGET header in Core's logs; the scheduler side is asserted through resolved_budget.
+###
+### The preference step overwrites the test user's .client_data/.user-config.json in the local
+### environment. The schedules fire daily at 20:00 UTC; avoid running this file at that time.
+
+
+### ============================================================
+### CREATE SCHEDULE WITH AN EXPLICIT BUDGET (quickstart §2.1)
+### ============================================================
+
+# @name create_schedule_with_budget
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Budget — explicit",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "chat_completion",
+    "url": "{{dial_url}}/openai/",
+    "payload": {
+      "messages": [{"role": "user", "content": "hello, how are you?"}],
+      "model": "gpt-4.1-mini-2025-04-14"
+    },
+    "api_version": "2025-01-01-preview",
+    "extra_headers": {"x-dial-budget": "manual"},
+    "dial": {"budget": "ORG/user-primary"}
+  }
+}
+
+> {%
+  client.test("Created", function () {
+    client.assert(response.status === 201, "Expected 201, got " + response.status);
+  });
+  client.test("Budget stored as sent", function () {
+    client.assert(response.body["properties"]["dial"]["budget"] === "ORG/user-primary",
+      "dial echoed as " + JSON.stringify(response.body["properties"]["dial"]));
+  });
+  client.global.set("budget_schedule_id", response.body["id"]);
+%}
+
+
+### ============================================================
+### RUN NOW — resolved_budget is null on acceptance
+### ============================================================
+
+# @name run_budget_schedule_now
+POST {{baseUrl}}/v1/schedules/{{budget_schedule_id}}/run
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Accepted with 202", function () {
+    client.assert(response.status === 202, "Expected 202, got " + response.status);
+  });
+  client.test("No budget recorded yet", function () {
+    client.assert(response.body["resolved_budget"] === null, "resolved_budget must be null on acceptance");
+  });
+  client.global.set("budget_run_id", response.body["id"]);
+%}
+
+
+### ============================================================
+### GET RUN — poll until terminal; the explicit budget was used
+### Run this request repeatedly until status is no longer in_progress
+### ============================================================
+
+# @name get_budget_run
+GET {{baseUrl}}/v1/schedules/{{budget_schedule_id}}/runs/{{budget_run_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  const status = response.body["status"];
+  client.test("Reached a terminal status", function () {
+    client.assert(status !== "in_progress", "Still in_progress — re-run this request");
+  });
+  client.test("Explicit budget recorded (overrides the extra_headers value)", function () {
+    client.assert(response.body["resolved_budget"] === "ORG/user-primary",
+      "resolved_budget is " + response.body["resolved_budget"]);
+  });
+%}
+
+
+### ============================================================
+### VALIDATION — invalid budgets are 422 at body.properties.dial.budget (quickstart §2.3)
+### ============================================================
+
+# @name create_schedule_with_padded_budget
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Budget — invalid",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "rest",
+    "method": "POST",
+    "url": "https://example.com/api",
+    "dial": {"budget": " team"}
+  }
+}
+
+> {%
+  client.test("Rejected with 422", function () {
+    client.assert(response.status === 422, "Expected 422, got " + response.status);
+  });
+  client.test("Error located at dial.budget", function () {
+    const loc = JSON.stringify(response.body["detail"][0]["loc"]);
+    client.assert(loc === JSON.stringify(["body", "properties", "dial", "budget"]), "loc was " + loc);
+  });
+%}
+
+
+###
+# @name create_schedule_with_multiline_budget
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Budget — invalid",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "rest",
+    "method": "POST",
+    "url": "https://example.com/api",
+    "dial": {"budget": "a\nb"}
+  }
+}
+
+> {%
+  client.test("Rejected with 422", function () {
+    client.assert(response.status === 422, "Expected 422, got " + response.status);
+  });
+%}
+
+
+### ============================================================
+### PREFERENCE BUDGET (quickstart §2.4): store scheduler.budget for the test user
+### ============================================================
+
+# @name get_user_bucket
+GET {{dial_url}}/v1/bucket
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.global.set("user_bucket", response.body["bucket"]);
+%}
+
+
+###
+# @name upload_user_preferences
+PUT {{dial_url}}/v1/files/{{user_bucket}}/.client_data/.user-config.json
+Authorization: Bearer {{user_token}}
+Content-Type: multipart/form-data; boundary=E2EBoundary
+
+--E2EBoundary
+Content-Disposition: form-data; name="file"; filename=".user-config.json"
+Content-Type: application/json
+
+{"scheduler": {"budget": "ORG/user-secondary"}}
+--E2EBoundary--
+
+> {%
+  client.test("Preferences stored", function () {
+    client.assert(response.status === 200, "Expected 200, got " + response.status);
+  });
+%}
+
+
+###
+# @name create_schedule_with_preference_budget
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Budget — user preference",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "chat_completion",
+    "url": "{{dial_url}}/openai/",
+    "payload": {
+      "messages": [{"role": "user", "content": "hello, how are you?"}],
+      "model": "gpt-4.1-mini-2025-04-14"
+    },
+    "api_version": "2025-01-01-preview",
+    "dial": {}
+  }
+}
+
+> {%
+  client.test("Created", function () {
+    client.assert(response.status === 201, "Expected 201, got " + response.status);
+  });
+  client.test("Opt-in stored with a null budget", function () {
+    client.assert(response.body["properties"]["dial"]["budget"] === null,
+      "dial echoed as " + JSON.stringify(response.body["properties"]["dial"]));
+  });
+  client.global.set("pref_schedule_id", response.body["id"]);
+%}
+
+
+###
+# @name run_preference_schedule_now
+POST {{baseUrl}}/v1/schedules/{{pref_schedule_id}}/run
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Accepted with 202", function () {
+    client.assert(response.status === 202, "Expected 202, got " + response.status);
+  });
+  client.global.set("pref_run_id", response.body["id"]);
+%}
+
+
+### Run this request repeatedly until status is no longer in_progress
+# @name get_preference_run
+GET {{baseUrl}}/v1/schedules/{{pref_schedule_id}}/runs/{{pref_run_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  const status = response.body["status"];
+  client.test("Reached a terminal status", function () {
+    client.assert(status !== "in_progress", "Still in_progress — re-run this request");
+  });
+  client.test("Preference budget recorded", function () {
+    client.assert(response.body["resolved_budget"] === "ORG/user-secondary",
+      "resolved_budget is " + response.body["resolved_budget"] + ", result " + JSON.stringify(response.body["result"]));
+  });
+%}
+
+
+### ============================================================
+### SCHEDULED FIRE — the worker runs it, not run-now
+### A one-off date trigger 30 s ahead, so the run goes through APScheduler and the worker
+### process. dial: {} plus create_conversation takes the preference path and needs the owner's
+### bucket twice (budget + conversation location); the worker logs must show a single bucket
+### lookup. Needs the preference uploaded above.
+### ============================================================
+
+# @name create_scheduled_budget_schedule
+< {%
+  request.variables.set("fire_at", new Date(Date.now() + 30 * 1000).toISOString());
+%}
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Budget — scheduled fire",
+  "service_id": "{{service_id}}",
+  "trigger": {"date": "{{fire_at}}"},
+  "properties": {
+    "target_type": "chat_completion",
+    "url": "{{dial_url}}/openai/",
+    "payload": {
+      "messages": [{"role": "user", "content": "hello, how are you?"}],
+      "model": "gpt-4.1-mini-2025-04-14"
+    },
+    "api_version": "2025-01-01-preview",
+    "create_conversation": true,
+    "dial": {}
+  }
+}
+
+> {%
+  client.test("Created", function () {
+    client.assert(response.status === 201, "Expected 201, got " + response.status);
+  });
+  client.test("Fires at the requested time", function () {
+    client.assert(response.body["next_run_time"] !== null, "next_run_time is null — fire_at already passed?");
+  });
+  client.global.set("scheduled_schedule_id", response.body["id"]);
+  client.log("Schedule " + response.body["id"] + " fires at " + response.body["next_run_time"]);
+%}
+
+
+### Wait ~30 s after the create, then run this repeatedly until the run is terminal
+# @name list_scheduled_runs
+GET {{baseUrl}}/v1/schedules/{{scheduled_schedule_id}}/runs
+Authorization: Bearer {{user_token}}
+
+> {%
+  const runs = response.body["results"];
+  client.test("The scheduled fire created exactly one run", function () {
+    client.assert(runs.length === 1, "Found " + runs.length + " runs — not fired yet? re-run this request");
+  });
+  client.test("Reached a terminal status", function () {
+    client.assert(runs[0]["status"] !== "in_progress", "Still in_progress — re-run this request");
+  });
+  client.global.set("scheduled_run_id", runs[0]["id"]);
+%}
+
+
+###
+# @name get_scheduled_run
+GET {{baseUrl}}/v1/schedules/{{scheduled_schedule_id}}/runs/{{scheduled_run_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Run succeeded", function () {
+    client.assert(response.body["status"] === "success",
+      "status " + response.body["status"] + ", result " + JSON.stringify(response.body["result"]));
+  });
+  client.test("Preference budget recorded", function () {
+    client.assert(response.body["resolved_budget"] === "ORG/user-secondary",
+      "resolved_budget is " + response.body["resolved_budget"]);
+  });
+  client.test("Conversation created", function () {
+    client.assert(response.body["conversation_id"] !== null, "conversation_id is null");
+  });
+%}
+
+### WORKER LOGS — the log lines for this run (replace <schedule_id> with the id logged by the create step):
+###   docker compose logs worker --since 5m | grep <schedule_id>    (worker in docker)
+###   or search the console of a locally started worker for the same id
+### Expect, in order, all with the same run_id:
+###   run_start -> run_created -> credentials_fetch_start -> credentials_fetch_succeeded
+###   -> budget_resolved (source "user_preferences") -> conversation_id_resolved
+###   -> run_complete -> conversation_id_persisted
+### Every line after budget_resolved carries resolved_budget "ORG/user-secondary". No
+### budget_resolve_failed / conversation_id_resolve_failed. In Core's logs
+### (cd dial && docker compose logs core --since 5m) only ONE GET /v1/bucket appears for this
+### run, and the chat completion request carries X-DIAL-BUDGET: ORG/user-secondary.
+
+
+### ============================================================
+### CLEANUP
+### ============================================================
+
+# @name delete_budget_schedule
+DELETE {{baseUrl}}/v1/schedules/{{budget_schedule_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Delete returns 204", function () {
+    client.assert(response.status === 204, "Expected 204, got " + response.status);
+  });
+%}
+
+
+###
+# @name delete_preference_schedule
+DELETE {{baseUrl}}/v1/schedules/{{pref_schedule_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Delete returns 204", function () {
+    client.assert(response.status === 204, "Expected 204, got " + response.status);
+  });
+%}
+
+
+###
+# @name delete_scheduled_budget_schedule
+DELETE {{baseUrl}}/v1/schedules/{{scheduled_schedule_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Delete returns 204", function () {
+    client.assert(response.status === 204, "Expected 204, got " + response.status);
+  });
+%}
