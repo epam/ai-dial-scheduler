@@ -66,7 +66,36 @@ class StreamIdleTimeoutError(ScheduleRunError):
 
 
 class DialServiceError(SchedulerError):
-    """Raised when the DIAL service is unreachable or returns an unexpected non-2xx response."""
+    """Raised when the DIAL service is unreachable or returns an unexpected non-2xx response.
+
+    Attributes:
+        status_code: The DIAL HTTP status code, when the failure was an HTTP response.
+            ``None`` for transport-level failures or when not recorded.
+        response_body: The DIAL response body (parsed JSON or raw text), when recorded.
+    """
+
+    def __init__(self, message: str, status_code: int | None = None, response_body: object = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.response_body = response_body
+
+
+class BudgetResolutionError(SchedulerError):
+    """Raised when a run's DIAL budget cannot be resolved from the owner's user preferences.
+
+    Fails the run at stage ``budget`` before any target request is sent. Carries the DIAL
+    response for diagnosis and never carries credentials.
+
+    Attributes:
+        status_code: The DIAL HTTP status code, when the failure was an HTTP response.
+            ``None`` for transport-level failures.
+        response_body: The DIAL response body (parsed JSON or raw text) describing the failure.
+    """
+
+    def __init__(self, message: str, status_code: int | None = None, response_body: object = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.response_body = response_body
 
 
 class ConversationCreationError(SchedulerError):

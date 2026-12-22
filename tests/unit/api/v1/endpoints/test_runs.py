@@ -228,3 +228,31 @@ class TestOwnershipEnforcement:
         response = client.get(f"/v1/schedules/{SCHEDULE_ID}/runs/{RUN_ID}")
 
         assert response.status_code == 404
+
+
+class TestResolvedBudgetInRunResponses:
+    """resolved_budget is part of the run list and detail contracts (feature 046)."""
+
+    def test_list_includes_resolved_budget(self, client, mock_service):
+        item = make_run_list_item().model_copy(update={"resolved_budget": "team-a"})
+        mock_service.list_runs.return_value = Page(
+            count=1, limit=20, offset=0, results=[item], next=None, previous=None
+        )
+
+        body = client.get(f"/v1/schedules/{SCHEDULE_ID}/runs").json()
+
+        assert body["results"][0]["resolved_budget"] == "team-a"
+
+    def test_detail_includes_resolved_budget(self, client, mock_service):
+        mock_service.get_run.return_value = make_run_response()
+
+        body = client.get(f"/v1/schedules/{SCHEDULE_ID}/runs/{RUN_ID}").json()
+
+        assert "resolved_budget" in body
+        assert body["resolved_budget"] is None
+
+    @pytest.mark.parametrize("model", ["RunListItem", "RunResponse"])
+    def test_openapi_declares_nullable_string(self, client, model):
+        schema = client.get("/openapi.json").json()["components"]["schemas"][model]["properties"]["resolved_budget"]
+
+        assert {option.get("type") for option in schema["anyOf"]} == {"string", "null"}

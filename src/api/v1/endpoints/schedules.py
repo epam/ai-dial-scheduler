@@ -153,6 +153,22 @@ _SCHEDULE_EXAMPLES = {
             },
         },
     },
+    "with_budget": {
+        "summary": "Bill runs to a DIAL budget",
+        "value": {
+            "display_name": "Nightly summary on the team budget",
+            "service_id": "dial-native",
+            "trigger": {"cron": {"fields": {"hour": 2, "minute": 0}}},
+            "properties": {
+                "target_type": "chat_completion",
+                "url": "http://dial-core.dial.svc.cluster.local/openai/",
+                "payload": {"messages": [{"role": "user", "content": "Summarize"}], "model": "gpt-4o"},
+                "api_version": "2025-01-01-preview",
+                # {} instead would bill each run to the owner's `scheduler.budget` DIAL preference.
+                "dial": {"budget": "team-a"},
+            },
+        },
+    },
 }
 
 
@@ -374,6 +390,7 @@ async def run_schedule_now(
         start_time=run.created_at,
         end_time=run.end_time,
         conversation_id=run.conversation_id,
+        resolved_budget=run.resolved_budget,
     )
 
 

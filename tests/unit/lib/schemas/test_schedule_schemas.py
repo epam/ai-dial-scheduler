@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timezone
 import json
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
@@ -971,3 +972,115 @@ class TestCronTriggerSpecTimezone:
     def test_trigger_kwargs_carry_given_zone(self):
         tokyo = ZoneInfo("Asia/Tokyo")
         assert CronTriggerSpec(fields=CronFields(hour=9)).trigger_kwargs(tokyo)["timezone"] == tokyo
+
+
+_VALID_PROPERTIES_BY_TARGET: dict[TargetType, dict[str, Any]] = {
+    TargetType.CHAT_COMPLETION: {
+        "url": "https://example.com/openai/",
+        "payload": {"model": "gpt-4o"},
+        "api_version": "2025-01-01-preview",
+    },
+    TargetType.RESPONSES: {
+        "url": "https://example.com/openai/v1/",
+        "payload": {"model": "gpt-4o"},
+        "api_version": "2025-01-01-preview",
+    },
+    TargetType.REST: {"url": "https://example.com/api", "method": HttpMethod.POST},
+    TargetType.SSE: {"url": "https://example.com/stream", "method": HttpMethod.POST},
+}
+
+_VALID_BUDGETS = ["team-a", "a b", "x" * 256, "!~", "a"]
+_INVALID_BUDGET_STRINGS = ["", "  ", " a", "a ", "x" * 257, "a\nb", "a\tb", "é", "a\n"]
+
+
+def _rest_properties(**kwargs) -> ScheduleProperties:
+    return ScheduleProperties(target_type=TargetType.REST, **_VALID_PROPERTIES_BY_TARGET[TargetType.REST], **kwargs)
+
+
+class TestDialProperties:
+    """properties.dial — the DIAL budget section (feature 046)."""
+
+    @pytest.mark.parametrize("dial_kwargs", [{}, {"dial": None}, {"dial": {}}, {"dial": {"budget": None}}])
+    def test_dial_optional_states_validate(self, dial_kwargs):
+        _rest_properties(**dial_kwargs)
+
+    @pytest.mark.parametrize("dial_kwargs", [{}, {"dial": None}])
+    def test_omitted_or_null_dumps_as_null(self, dial_kwargs):
+        assert _rest_properties(**dial_kwargs).model_dump(mode="json")["dial"] is None
+
+    @pytest.mark.parametrize("dial", [{}, {"budget": None}])
+    def test_empty_object_dumps_with_null_budget(self, dial):
+        assert _rest_properties(dial=dial).model_dump(mode="json")["dial"] == {"budget": None}
+
+    @pytest.mark.parametrize("budget", _VALID_BUDGETS)
+    def test_valid_budget_accepted(self, budget):
+        props = _rest_properties(dial={"budget": budget})
+        assert props.dial is not None
+        assert props.dial.budget == budget
+
+    @pytest.mark.parametrize("budget", [*_INVALID_BUDGET_STRINGS, 123])
+    def test_invalid_budget_rejected_at_dial_budget(self, budget):
+        with pytest.raises(ValidationError) as excinfo:
+            _rest_properties(dial={"budget": budget})
+
+        assert [error["loc"] for error in excinfo.value.errors()] == [("dial", "budget")]
+
+    def test_unknown_key_in_dial_is_rejected(self):
+        with pytest.raises(ValidationError) as excinfo:
+            _rest_properties(dial={"budgte": "team-a"})
+
+        assert [error["loc"] for error in excinfo.value.errors()] == [("dial", "budgte")]
+
+    @pytest.mark.parametrize("target_type", list(_VALID_PROPERTIES_BY_TARGET))
+    def test_dial_accepted_for_every_target_type(self, target_type):
+        props = ScheduleProperties(
+            target_type=target_type, dial={"budget": "team-a"}, **_VALID_PROPERTIES_BY_TARGET[target_type]
+        )
+        assert props.dial is not None
+        assert props.dial.budget == "team-a"
+
+    def test_description_covers_all_three_states(self):
+        description = ScheduleProperties.model_fields["dial"].description or ""
+        assert "omit" in description.lower()
+        assert "{}" in description
+        assert "scheduler.budget" in description
+        assert "X-DIAL-BUDGET" in description
+
+
+class TestIsValidBudget:
+    @pytest.mark.parametrize("value", _VALID_BUDGETS)
+    def test_true_for_valid(self, value):
+        from src.lib.schemas.schedule import is_valid_budget
+
+        assert is_valid_budget(value) is True
+
+    @pytest.mark.parametrize("value", _INVALID_BUDGET_STRINGS)
+    def test_false_for_invalid_strings(self, value):
+        from src.lib.schemas.schedule import is_valid_budget
+
+        assert is_valid_budget(value) is False
+
+    @pytest.mark.parametrize("value", [None, 1, {}, 123, ["team-a"]])
+    def test_false_for_non_strings(self, value):
+        from src.lib.schemas.schedule import is_valid_budget
+
+        assert is_valid_budget(value) is False
+
+
+class TestPreFeatureSnapshotCompatibility:
+    def test_stored_snapshot_without_dial_validates_as_no_budget(self):
+        snapshot = {
+            "schedule_id": "8a6f0c1e-0000-4000-8000-000000000001",
+            "target_type": "chat_completion",
+            "method": None,
+            "url": "https://dial.example.com/openai/",
+            "payload": {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], "stream": False},
+            "extra_headers": {},
+            "api_version": "2025-01-01-preview",
+            "timeout": None,
+            "idle_timeout": None,
+            "retry": None,
+            "create_conversation": False,
+        }
+
+        assert ScheduleProperties(**snapshot).dial is None

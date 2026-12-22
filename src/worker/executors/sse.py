@@ -10,14 +10,19 @@ from src.lib.schemas.run import RunContext
 from src.lib.schemas.schedule import ScheduleProperties
 from src.lib.utils.logging import logger
 from src.worker.clients import HttpClientProvider
-from src.worker.executors.base import build_timeout, http_request_headers, iterate_with_idle_timeout
+from src.worker.executors.base import (
+    build_target_headers,
+    build_timeout,
+    http_request_headers,
+    iterate_with_idle_timeout,
+)
 
 
 class SseExecutor:
     async def execute(
         self, ctx: RunContext, credentials: OboCredentials, properties: ScheduleProperties
     ) -> dict[str, Any]:
-        headers = http_request_headers(credentials, properties)
+        headers = build_target_headers(http_request_headers(credentials, properties), ctx.resolved_budget)
         events: list[dict[str, str]] = []
         client = ctx.http_client or HttpClientProvider().client
 

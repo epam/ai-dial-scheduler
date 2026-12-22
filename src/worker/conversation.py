@@ -290,8 +290,8 @@ async def resolve_conversation_location(
     Combines the schedule's display name (recorded on ``ctx`` by credential resolution, so the
     schedule is not read again) with the owner's bucket, so the conversation id can be sent as
     ``X-CONVERSATION-ID`` on every attempt and the conversation saved at that same location after
-    the run. Raises ``ConversationCreationError`` when any input is missing; the caller treats this
-    as non-fatal.
+    the run. Raises ``ConversationCreationError`` when any input is missing, or ``DialServiceError``
+    from the bucket lookup; the caller treats both as non-fatal.
 
     Args:
         ctx: The run context (run/schedule ids and the schedule's display name).
@@ -302,8 +302,9 @@ async def resolve_conversation_location(
         The run's conversation location.
 
     Raises:
-        ConversationCreationError: On an unusable ``payload.model``, a display name that was not
-            recorded, or a failed bucket lookup.
+        ConversationCreationError: On an unusable ``payload.model`` or a display name that was not
+            recorded.
+        DialServiceError: On a failed bucket lookup.
     """
     raw_deployment = properties.payload.get("model")
     # payload is dict[str, Any] and this value is path-facing, so a non-string would otherwise

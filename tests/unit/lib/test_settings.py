@@ -244,3 +244,42 @@ class TestWorkerHttpSettings:
         assert not hasattr(s, "timeout_seconds")
         assert s.max_duration_seconds == 600.0
         assert s.idle_timeout_seconds == 60.0
+
+
+class TestUserPreferencesPath:
+    @pytest.fixture(autouse=True)
+    def required_env(self, monkeypatch):
+        monkeypatch.setenv("DIAL_URL", "https://dial.example.com")
+        monkeypatch.setenv("DIAL_API_KEY", "key")
+        monkeypatch.setenv("DB_PASSWORD", "pass")
+        monkeypatch.delenv("USER_PREFERENCES_PATH", raising=False)
+
+    def test_defaults_to_user_config_file(self):
+        from src.lib.constants import DEFAULT_USER_PREFERENCES_PATH
+
+        assert Settings().user_preferences_path == DEFAULT_USER_PREFERENCES_PATH
+
+    def test_custom_path_from_env_is_accepted(self, monkeypatch):
+        monkeypatch.setenv("USER_PREFERENCES_PATH", "/x/{user_bucket}/y.json")
+
+        assert Settings().user_preferences_path == "/x/{user_bucket}/y.json"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "/v1/files/static.json",
+            "/v1/{user_bucket}/{other}",
+            "v1/{user_bucket}/a.json",
+            "/v1/{user_bucket!r}/a.json",
+            "/v1/{user_bucket:>10}/a.json",
+            "/v1/{}/a.json",
+            "/v1/{user_bucket/a.json",
+        ],
+    )
+    def test_invalid_path_is_rejected(self, monkeypatch, value):
+        from pydantic import ValidationError
+
+        monkeypatch.setenv("USER_PREFERENCES_PATH", value)
+
+        with pytest.raises(ValidationError, match="USER_PREFERENCES_PATH"):
+            Settings()

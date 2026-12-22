@@ -85,3 +85,15 @@ class TestScheduleRunModel:
     def test_conversation_id_has_no_foreign_key(self) -> None:
         col = ScheduleRun.__table__.c.conversation_id
         assert len(col.foreign_keys) == 0
+
+
+class TestScheduleRunResolvedBudget:
+    def test_defaults_to_none(self) -> None:
+        run = ScheduleRun(status=ScheduleRunStatus.IN_PROGRESS.value, schedule_id="s", schedule_snapshot={})
+        assert run.resolved_budget is None
+
+    def test_column_is_nullable_varchar_256(self) -> None:
+        col = ScheduleRun.__table__.c.resolved_budget  # type: ignore[attr-defined]
+        assert isinstance(col.type, sa.String)
+        assert col.type.length == 256
+        assert col.nullable

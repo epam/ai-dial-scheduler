@@ -13,7 +13,7 @@ from src.lib.constants import (
     CONVERSATION_TITLE_FALLBACK,
 )
 from src.lib.db.enums import TargetType
-from src.lib.exceptions.errors import ConversationCreationError
+from src.lib.exceptions.errors import ConversationCreationError, DialServiceError
 from src.lib.schemas.conversation import (
     ApplicationDetails,
     ConversationBuildInput,
@@ -628,10 +628,10 @@ class TestResolveConversationLocation:
         assert not hasattr(conversation_module, "ScheduleRepository")
         assert not hasattr(conversation_module, "Database")
 
-    async def test_bucket_failure_raises(self, mock_dial):
-        mock_dial.get_bucket.side_effect = ConversationCreationError("bucket request failed with status 503")
+    async def test_bucket_failure_propagates_dial_service_error(self, mock_dial):
+        mock_dial.get_bucket.side_effect = DialServiceError("bucket request failed with status 503", status_code=503)
 
-        with pytest.raises(ConversationCreationError, match="bucket"):
+        with pytest.raises(DialServiceError, match="bucket"):
             await resolve_conversation_location(make_ctx(), make_creds(), make_properties())
 
     async def test_display_name_not_recorded_raises_before_the_bucket_lookup(self, mock_dial):

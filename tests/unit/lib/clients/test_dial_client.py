@@ -347,30 +347,37 @@ class TestGetBucket:
         assert call.args[0] == "https://dial.example.com/v1/bucket"
         assert call.kwargs["headers"]["Authorization"] == "Bearer owner-token"
 
-    async def test_non_2xx_raises_conversation_error(self):
+    async def test_non_2xx_raises_dial_service_error_with_status(self):
         mock_http_client = AsyncMock()
         request = httpx.Request("GET", "https://dial.example.com/v1/bucket")
-        mock_http_client.get.return_value = httpx.Response(500, request=request)
+        mock_http_client.get.return_value = httpx.Response(500, request=request, text="boom")
 
         client = DialClient(http_client=mock_http_client, base_url="https://dial.example.com")
-        with pytest.raises(ConversationCreationError):
+        with pytest.raises(DialServiceError) as excinfo:
             await client.get_bucket(_CREDS)
 
-    async def test_missing_bucket_key_raises_conversation_error(self):
+        assert excinfo.value.status_code == 500
+        assert excinfo.value.response_body == "boom"
+
+    async def test_missing_bucket_key_raises_dial_service_error_with_status(self):
         mock_http_client = AsyncMock()
         mock_http_client.get.return_value = make_response(200, {"not_bucket": "x"})
 
         client = DialClient(http_client=mock_http_client, base_url="https://dial.example.com")
-        with pytest.raises(ConversationCreationError):
+        with pytest.raises(DialServiceError) as excinfo:
             await client.get_bucket(_CREDS)
 
-    async def test_transport_error_raises_conversation_error(self):
+        assert excinfo.value.status_code == 200
+
+    async def test_transport_error_raises_dial_service_error_without_status(self):
         mock_http_client = AsyncMock()
         mock_http_client.get.side_effect = httpx.TransportError("connection refused")
 
         client = DialClient(http_client=mock_http_client, base_url="https://dial.example.com")
-        with pytest.raises(ConversationCreationError):
+        with pytest.raises(DialServiceError) as excinfo:
             await client.get_bucket(_CREDS)
+
+        assert excinfo.value.status_code is None
 
 
 class TestGetApplication:
@@ -528,3 +535,70 @@ class TestRequestExternalServiceSignin:
                 "scheduler-key", "chan-1", "applications/x/external_services/y", timeout=5.0
             )
         assert result is False
+
+
+_PREFS_PATH = "/v1/files/b/.client_data/.user-config.json"
+
+
+class TestGetUserPreferences:
+    async def test_sends_get_with_obo_header_and_no_budget_header(self):
+        mock_http_client = AsyncMock()
+        mock_http_client.get.return_value = make_response(200, {"scheduler": {"budget": "team-b"}})
+
+        client = DialClient(http_client=mock_http_client, base_url="https://dial.example.com/")
+        await client.get_user_preferences(_OWNER_CREDS, _PREFS_PATH)
+
+        call = mock_http_client.get.call_args
+        assert call.args[0] == f"https://dial.example.com{_PREFS_PATH}"
+        headers = call.kwargs["headers"]
+        assert headers["Authorization"] == "Bearer owner-token"
+        assert not any(key.lower() == "x-dial-budget" for key in headers)
+
+    async def test_returns_object_body_on_200(self):
+        mock_http_client = AsyncMock()
+        mock_http_client.get.return_value = make_response(200, {"scheduler": {"budget": "team-b"}})
+
+        client = DialClient(http_client=mock_http_client, base_url="https://dial.example.com")
+
+        assert await client.get_user_preferences(_OWNER_CREDS, _PREFS_PATH) == {"scheduler": {"budget": "team-b"}}
+
+    async def test_returns_none_on_404(self):
+        mock_http_client = AsyncMock()
+        mock_http_client.get.return_value = make_response(404, text="not found")
+
+        client = DialClient(http_client=mock_http_client, base_url="https://dial.example.com")
+
+        assert await client.get_user_preferences(_OWNER_CREDS, _PREFS_PATH) is None
+
+    @pytest.mark.parametrize("status", [403, 500])
+    async def test_other_status_raises_with_status_and_body(self, status):
+        mock_http_client = AsyncMock()
+        mock_http_client.get.return_value = make_response(status, {"error": "nope"})
+
+        client = DialClient(http_client=mock_http_client, base_url="https://dial.example.com")
+        with pytest.raises(DialServiceError) as excinfo:
+            await client.get_user_preferences(_OWNER_CREDS, _PREFS_PATH)
+
+        assert excinfo.value.status_code == status
+        assert excinfo.value.response_body == {"error": "nope"}
+
+    async def test_transport_error_raises_without_status(self):
+        mock_http_client = AsyncMock()
+        mock_http_client.get.side_effect = httpx.ConnectError("refused")
+
+        client = DialClient(http_client=mock_http_client, base_url="https://dial.example.com")
+        with pytest.raises(DialServiceError) as excinfo:
+            await client.get_user_preferences(_OWNER_CREDS, _PREFS_PATH)
+
+        assert excinfo.value.status_code is None
+
+    @pytest.mark.parametrize("response", [make_response(200, text="not json"), make_response(200, ["a", "b"])])
+    async def test_non_object_body_raises(self, response):
+        mock_http_client = AsyncMock()
+        mock_http_client.get.return_value = response
+
+        client = DialClient(http_client=mock_http_client, base_url="https://dial.example.com")
+        with pytest.raises(DialServiceError) as excinfo:
+            await client.get_user_preferences(_OWNER_CREDS, _PREFS_PATH)
+
+        assert excinfo.value.status_code == 200

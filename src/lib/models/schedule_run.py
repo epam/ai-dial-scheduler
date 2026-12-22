@@ -26,6 +26,10 @@ class ScheduleRun(BaseSQLModel, table=True):  # type: ignore[call-arg]
             conversation created for this run; ``NULL`` when no conversation was created
             (creation disabled, run not successful, in-progress, creation or persistence
             failed, or the run predates this feature).
+        resolved_budget: DIAL budget sent as ``X-DIAL-BUDGET`` with this run's target requests,
+            written before the first attempt. ``NULL`` when the run had no budget, failed before
+            or during budget resolution, the value could not be persisted, or the run predates
+            this feature.
         schedule_id: FK to schedules.id; ON DELETE RESTRICT preserves run history.
         schedule_snapshot: Point-in-time copy of schedule definition at run time.
     """
@@ -49,6 +53,11 @@ class ScheduleRun(BaseSQLModel, table=True):  # type: ignore[call-arg]
     conversation_id: Optional[str] = Field(
         default=None,
         sa_type=String(),  # type: ignore[call-overload]
+        sa_column_kwargs={"nullable": True},
+    )
+    resolved_budget: Optional[str] = Field(
+        default=None,
+        sa_type=String(256),  # type: ignore[call-overload]
         sa_column_kwargs={"nullable": True},
     )
     schedule_id: str = Field(

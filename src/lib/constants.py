@@ -73,3 +73,9 @@ CONVERSATION_FILE_NAME_MAX_BYTES = 218
 CONVERSATION_TITLE_FALLBACK = "Scheduled task"
 # Prefix distinguishing a conversation document id from its storage resource path.
 CONVERSATION_ID_PREFIX = "conversations/"
+
+# DIAL budget: outbound header and user preferences location
+DIAL_BUDGET_HEADER = "X-DIAL-BUDGET"
+DEFAULT_USER_PREFERENCES_PATH = "/v1/files/{user_bucket}/.client_data/.user-config.json"
+USER_PREFERENCES_SCHEDULER_KEY = "scheduler"
+USER_PREFERENCES_BUDGET_KEY = "budget"

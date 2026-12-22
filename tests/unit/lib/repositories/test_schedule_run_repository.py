@@ -444,3 +444,99 @@ class TestScheduleRunRepositorySetConversationId:
         assert total == 2
         assert rows[0].conversation_id == self.CONV_ID
         assert rows[1].conversation_id is None
+
+
+class TestScheduleRunRepositoryMarkStageError:
+    """mark_stage_error stores structured credentials- and budget-stage errors (feature 046)."""
+
+    async def test_budget_stage_error_is_stored_as_result(self, mock_session, mocker):
+        from src.lib.models.schedule_run import ScheduleRun
+        from src.lib.repositories.schedule_run_repository import ScheduleRunRepository
+        from src.lib.schemas.credentials import RunError
+
+        existing = mocker.MagicMock(spec=ScheduleRun)
+        mock_session.get.return_value = existing
+        error = RunError(stage="budget", error_text="down", budget_response={"status": 503, "body": "x"})
+
+        result = await ScheduleRunRepository(mock_session).mark_stage_error(RUN_ID, error)
+
+        assert result is existing
+        assert existing.status == ScheduleRunStatus.ERROR.value
+        assert isinstance(existing.end_time, datetime)
+        assert existing.result["stage"] == "budget"
+        assert existing.result["budget_response"] == {"status": 503, "body": "x"}
+        assert existing.result["credentials_response"] is None
+        mock_session.commit.assert_awaited_once()
+
+    async def test_credentials_stage_dump_gains_only_null_budget_response(self, mock_session, mocker):
+        from src.lib.models.schedule_run import ScheduleRun
+        from src.lib.repositories.schedule_run_repository import ScheduleRunRepository
+        from src.lib.schemas.credentials import RunError
+
+        existing = mocker.MagicMock(spec=ScheduleRun)
+        mock_session.get.return_value = existing
+        error = RunError(stage="credentials", error_text="no creds", credentials_response={"status": 404, "body": {}})
+
+        await ScheduleRunRepository(mock_session).mark_stage_error(RUN_ID, error)
+
+        assert existing.result == {
+            "stage": "credentials",
+            "error_text": "no creds",
+            "credentials_response": {"status": 404, "body": {}},
+            "budget_response": None,
+        }
+
+    async def test_returns_none_for_unknown_run(self, mock_session):
+        from src.lib.repositories.schedule_run_repository import ScheduleRunRepository
+        from src.lib.schemas.credentials import RunError
+
+        mock_session.get.return_value = None
+
+        result = await ScheduleRunRepository(mock_session).mark_stage_error(
+            RUN_ID, RunError(stage="budget", error_text="x")
+        )
+
+        assert result is None
+        mock_session.commit.assert_not_awaited()
+
+
+class TestScheduleRunRepositorySetResolvedBudget:
+    async def test_sets_column_commits_and_returns_row(self, mock_session, mocker):
+        from src.lib.models.schedule_run import ScheduleRun
+        from src.lib.repositories.schedule_run_repository import ScheduleRunRepository
+
+        existing = mocker.MagicMock(spec=ScheduleRun)
+        mock_session.get.return_value = existing
+
+        result = await ScheduleRunRepository(mock_session).set_resolved_budget(RUN_ID, "team-a")
+
+        assert result is existing
+        assert existing.resolved_budget == "team-a"
+        assert mock_session.get.call_args.args[1] == uuid.UUID(RUN_ID)
+        mock_session.commit.assert_awaited_once()
+
+    async def test_returns_none_for_unknown_run(self, mock_session):
+        from src.lib.repositories.schedule_run_repository import ScheduleRunRepository
+
+        mock_session.get.return_value = None
+
+        result = await ScheduleRunRepository(mock_session).set_resolved_budget(RUN_ID, "team-a")
+
+        assert result is None
+        mock_session.commit.assert_not_awaited()
+
+    async def test_does_not_touch_status_end_time_or_result(self, mock_session, mocker):
+        from src.lib.models.schedule_run import ScheduleRun
+        from src.lib.repositories.schedule_run_repository import ScheduleRunRepository
+
+        existing = mocker.MagicMock(spec=ScheduleRun)
+        existing.status = ScheduleRunStatus.IN_PROGRESS.value
+        existing.end_time = None
+        existing.result = None
+        mock_session.get.return_value = existing
+
+        await ScheduleRunRepository(mock_session).set_resolved_budget(RUN_ID, "team-a")
+
+        assert existing.status == ScheduleRunStatus.IN_PROGRESS.value
+        assert existing.end_time is None
+        assert existing.result is None

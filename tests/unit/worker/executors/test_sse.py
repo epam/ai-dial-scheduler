@@ -423,3 +423,50 @@ class TestSseExecutorTimeout:
             await executor.execute(CTX, CREDS, props)
 
         assert "timeout" not in mock_connect.call_args.kwargs
+
+
+def _mock_empty_event_source(mocker):
+    async def async_iter():
+        return
+        yield
+
+    event_source = mocker.MagicMock()
+    event_source.response = mocker.MagicMock(status_code=200)
+    event_source.aiter_sse = async_iter
+    event_source.__aenter__ = mocker.AsyncMock(return_value=event_source)
+    event_source.__aexit__ = mocker.AsyncMock(return_value=False)
+    return mocker.patch("src.worker.executors.sse.aconnect_sse", return_value=event_source)
+
+
+class TestSseExecutorBudgetHeader:
+    async def test_sends_budget_header_when_resolved(self, mock_client, mocker):
+        mock_connect = _mock_empty_event_source(mocker)
+        ctx = RunContext(run_id=RUN_ID, schedule_id=SCHEDULE_ID, resolved_budget="team-a")
+
+        with structlog.testing.capture_logs():
+            await SseExecutor().execute(ctx, CREDS, make_properties())
+
+        assert mock_connect.call_args.kwargs["headers"]["X-DIAL-BUDGET"] == "team-a"
+
+    async def test_no_budget_header_when_not_resolved(self, mock_client, mocker):
+        mock_connect = _mock_empty_event_source(mocker)
+
+        with structlog.testing.capture_logs():
+            await SseExecutor().execute(CTX, CREDS, make_properties())
+
+        headers = mock_connect.call_args.kwargs["headers"]
+        assert not any(key.lower() == "x-dial-budget" for key in headers)
+
+    async def test_obo_header_still_overrides_same_named_extra_header(self, mock_client, mocker):
+        mock_connect = _mock_empty_event_source(mocker)
+        ctx = RunContext(run_id=RUN_ID, schedule_id=SCHEDULE_ID, resolved_budget="team-a")
+        creds = OboCredentials(header_name="Api-Key", header_value=SecretStr("obo-wins"))
+        props = make_properties(extra_headers={"Api-Key": "stale", "x-dial-budget": "manual"})
+
+        with structlog.testing.capture_logs():
+            await SseExecutor().execute(ctx, creds, props)
+
+        headers = mock_connect.call_args.kwargs["headers"]
+        assert headers["Api-Key"] == "obo-wins"
+        assert headers["X-DIAL-BUDGET"] == "team-a"
+        assert "x-dial-budget" not in headers

@@ -14,7 +14,7 @@ def _list_error_text(run: ScheduleRun) -> str | None:
     """Return a failed run's stored failure reason for the runs list, or ``None``.
 
     Only ``error`` runs carry a reason; it is read from ``result["error_text"]``, written by the
-    worker for both target and credentials failures. The value is stripped and cut to
+    worker for target, credentials and budget failures. The value is stripped and cut to
     ``RUN_LIST_ERROR_TEXT_MAX_LENGTH`` — the run detail still returns the full ``result``.
     """
     if run.status != ScheduleRunStatus.ERROR or not isinstance(run.result, dict):
@@ -90,6 +90,7 @@ class ScheduleRunService:
                 end_time=run.end_time,
                 conversation_id=run.conversation_id,
                 error_text=_list_error_text(run),
+                resolved_budget=run.resolved_budget,
             )
             for run in runs
         ]
@@ -120,4 +121,5 @@ class ScheduleRunService:
                 properties=schedule.kwargs,
             ),
             conversation_id=run.conversation_id,
+            resolved_budget=run.resolved_budget,
         )

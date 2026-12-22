@@ -27,7 +27,13 @@ def make_schedule(mocker):
     return schedule
 
 
-def make_run(mocker, run_id: str = RUN_ID, schedule_id: str = SCHEDULE_ID, conversation_id: str | None = None):
+def make_run(
+    mocker,
+    run_id: str = RUN_ID,
+    schedule_id: str = SCHEDULE_ID,
+    conversation_id: str | None = None,
+    resolved_budget: str | None = None,
+):
     run = mocker.MagicMock()
     run.id = uuid.UUID(run_id)
     run.status = ScheduleRunStatus.SUCCESS
@@ -36,6 +42,7 @@ def make_run(mocker, run_id: str = RUN_ID, schedule_id: str = SCHEDULE_ID, conve
     run.result = {"status_code": 200}
     run.schedule_id = schedule_id
     run.conversation_id = conversation_id
+    run.resolved_budget = resolved_budget
     return run
 
 
@@ -558,3 +565,35 @@ class TestScheduleRunServiceListErrorText:
         detail = await ScheduleRunService(schedule_repo, run_repo).get_run(SCHEDULE_ID, "mock_user_id", str(run.id))
 
         assert detail.result == {"error_text": long_reason}
+
+
+class TestScheduleRunServiceResolvedBudgetMapping:
+    """list_runs and get_run expose resolved_budget from the row (feature 046)."""
+
+    @pytest.mark.parametrize("budget", ["team-a", None])
+    async def test_list_runs_maps_resolved_budget(self, mocker, budget):
+        from src.lib.services.schedule_run_service import ScheduleRunService
+
+        schedule_repo = AsyncMock()
+        run_repo = AsyncMock()
+        schedule_repo.get.return_value = (make_schedule(mocker), None)
+        run_repo.list_for_schedule.return_value = (1, [make_run(mocker, resolved_budget=budget)])
+
+        service = ScheduleRunService(schedule_repo, run_repo)
+        paginator = Paginator(limit=10, offset=0, base_path=f"/schedules/{SCHEDULE_ID}/runs")
+        result = await service.list_runs(SCHEDULE_ID, "mock_user_id", paginator)
+
+        assert result.results[0].resolved_budget == budget
+
+    @pytest.mark.parametrize("budget", ["team-a", None])
+    async def test_get_run_maps_resolved_budget(self, mocker, budget):
+        from src.lib.services.schedule_run_service import ScheduleRunService
+
+        schedule_repo = AsyncMock()
+        run_repo = AsyncMock()
+        schedule_repo.get.return_value = (make_schedule(mocker), None)
+        run_repo.get_for_schedule.return_value = make_run(mocker, resolved_budget=budget)
+
+        result = await ScheduleRunService(schedule_repo, run_repo).get_run(SCHEDULE_ID, "mock_user_id", RUN_ID)
+
+        assert result.resolved_budget == budget

@@ -8,7 +8,9 @@ import structlog.testing
 
 from src.lib.db.enums import HttpMethod, TargetType
 from src.lib.exceptions.errors import (
+    BudgetResolutionError,
     ConversationCreationError,
+    DialServiceError,
     OboCredentialsError,
     ScheduleRunError,
     StreamIdleTimeoutError,
@@ -881,8 +883,8 @@ class TestExecuteScheduledJobCredentialFailure:
         mock_executor.execute.assert_not_awaited()
         mock_run_repo.mark_error.assert_not_awaited()
 
-        mock_run_repo.mark_credentials_error.assert_awaited_once()
-        run_error = mock_run_repo.mark_credentials_error.call_args.args[1]
+        mock_run_repo.mark_stage_error.assert_awaited_once()
+        run_error = mock_run_repo.mark_stage_error.call_args.args[1]
         assert run_error.stage == "credentials"
         assert run_error.credentials_response == {"status": 404, "body": {"error": "not signed in"}}
         assert any(log.get("event") == "credentials_fetch_failed" for log in logs)
@@ -907,8 +909,8 @@ class TestExecuteScheduledJobCredentialFailure:
                 )
 
         mock_executor.execute.assert_not_awaited()
-        mock_run_repo.mark_credentials_error.assert_awaited_once()
-        assert mock_run_repo.mark_credentials_error.call_args.args[1].stage == "credentials"
+        mock_run_repo.mark_stage_error.assert_awaited_once()
+        assert mock_run_repo.mark_stage_error.call_args.args[1].stage == "credentials"
 
     async def test_schedule_lookup_exception_marks_credentials_error(self, mocker, mock_run_repo, mock_credentials):
         from src.worker.jobs import execute_scheduled_job
@@ -929,8 +931,8 @@ class TestExecuteScheduledJobCredentialFailure:
                 )
 
         mock_executor.execute.assert_not_awaited()
-        mock_run_repo.mark_credentials_error.assert_awaited_once()
-        assert mock_run_repo.mark_credentials_error.call_args.args[1].stage == "credentials"
+        mock_run_repo.mark_stage_error.assert_awaited_once()
+        assert mock_run_repo.mark_stage_error.call_args.args[1].stage == "credentials"
         assert any(log.get("event") == "credentials_fetch_failed" for log in logs)
 
     async def test_credentials_error_persist_failure_is_logged(self, mocker, mock_run_repo, mock_credentials):
@@ -939,7 +941,7 @@ class TestExecuteScheduledJobCredentialFailure:
         mock_credentials.dial_client.get_obo_credentials = mocker.AsyncMock(
             side_effect=OboCredentialsError("no credentials", status_code=404, response_body={})
         )
-        mock_run_repo.mark_credentials_error = mocker.AsyncMock(side_effect=Exception("DB gone"))
+        mock_run_repo.mark_stage_error = mocker.AsyncMock(side_effect=Exception("DB gone"))
         mocker.patch("src.worker.jobs.resolve_executor", return_value=mocker.AsyncMock())
 
         with structlog.testing.capture_logs() as logs:
@@ -1229,6 +1231,22 @@ class TestMaybeCreateConversationIsBestEffort:
         assert failures[0]["schedule_id"] == SCHEDULE_ID
         # Best-effort and non-fatal: never on the error channel.
         assert failures[0]["log_level"] == "warning"
+
+    async def test_bucket_dial_service_error_is_swallowed(self, mocker):
+        """get_bucket now raises DialServiceError (feature 046); creation stays best-effort."""
+        from src.worker.jobs import _maybe_create_conversation
+
+        mocker.patch(
+            "src.worker.jobs.create_run_conversation",
+            side_effect=DialServiceError("bucket request failed", status_code=500),
+        )
+
+        with structlog.testing.capture_logs() as logs:
+            await _maybe_create_conversation(self._ctx(), self._creds(), self._properties(), {"result": {}})
+
+        assert [log["event"] for log in logs if log.get("event") == "conversation_create_failed"] == [
+            "conversation_create_failed"
+        ]
 
     async def test_failure_log_carries_no_secret_or_prompt_content(self, mocker):
         from src.worker.jobs import _maybe_create_conversation
@@ -1868,3 +1886,293 @@ class TestConversationLogContext:
         failed = [log for log in logs if log.get("event") == "conversation_id_resolve_failed"]
         assert failed[0]["trace_id"] == format(span_ctx.trace_id, "032x")
         assert failed[0]["span_id"] == format(span_ctx.span_id, "016x")
+
+
+def _rest_snapshot(**kwargs) -> dict:
+    return {
+        "schedule_id": SCHEDULE_ID,
+        "target_type": "rest",
+        "method": "POST",
+        "url": "https://example.com",
+        "payload": {},
+        "extra_headers": {},
+        **kwargs,
+    }
+
+
+def _succeeded_outcome(mocker):
+    return mocker.MagicMock(succeeded=True, result={"status_code": 200, "body": {}}, error=None, attempt_count=1)
+
+
+class TestExecuteRunBudgetResolution:
+    """execute_run resolves the DIAL budget once per run (feature 046, US1)."""
+
+    async def test_resolves_after_credentials_and_before_execution(self, mocker, mock_run_repo, mock_credentials):
+        from src.worker.budget import BudgetResolution, BudgetSource
+        from src.worker.jobs import execute_run
+
+        order: list[str] = []
+        seen_budget: list[str | None] = []
+
+        async def fake_credentials(ctx):
+            order.append("credentials")
+            return mock_credentials.creds
+
+        async def fake_resolve(ctx, credentials, properties):
+            order.append("budget")
+            return BudgetResolution(budget="team-a", source=BudgetSource.SCHEDULE)
+
+        async def fake_execute(ctx, credentials, properties, executor):
+            order.append("execute")
+            seen_budget.append(ctx.resolved_budget)
+            return _succeeded_outcome(mocker)
+
+        mocker.patch("src.worker.jobs._resolve_credentials", side_effect=fake_credentials)
+        resolve = mocker.patch("src.worker.jobs.resolve_budget", side_effect=fake_resolve)
+        mocker.patch("src.worker.jobs.execute_with_policy", side_effect=fake_execute)
+        mocker.patch("src.worker.jobs.resolve_executor")
+
+        with structlog.testing.capture_logs():
+            await execute_run(
+                RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot(dial={"budget": "team-a"})
+            )
+
+        assert order == ["credentials", "budget", "execute"]
+        assert seen_budget == ["team-a"]
+        resolve.assert_awaited_once()
+
+    async def test_resolved_once_even_when_retried(self, mocker, mock_run_repo):
+        from src.worker.budget import BudgetResolution, BudgetSource
+        from src.worker.jobs import execute_run
+
+        mocker.patch("src.worker.retry.asyncio.sleep", new=mocker.AsyncMock())
+        resolve = mocker.patch(
+            "src.worker.jobs.resolve_budget",
+            new=mocker.AsyncMock(return_value=BudgetResolution(budget="team-a", source=BudgetSource.SCHEDULE)),
+        )
+        mock_executor = mocker.AsyncMock()
+        mock_executor.execute = mocker.AsyncMock(
+            side_effect=[
+                ScheduleRunError("500", schedule_id=SCHEDULE_ID, run_id="r", status_code=500),
+                {"status_code": 200, "body": {}},
+            ]
+        )
+        mocker.patch("src.worker.jobs.resolve_executor", return_value=mock_executor)
+
+        with structlog.testing.capture_logs():
+            await execute_run(
+                RunContext(run_id="run-1", schedule_id=SCHEDULE_ID),
+                _rest_snapshot(dial={"budget": "team-a"}, retry={"interval_sequence": [1], "retryable_errors": [500]}),
+            )
+
+        assert mock_executor.execute.await_count == 2
+        resolve.assert_awaited_once()
+        for call in mock_executor.execute.await_args_list:
+            assert call.args[0].resolved_budget == "team-a"
+
+    async def test_credentials_failure_skips_budget_resolution(self, mocker, mock_run_repo, mock_credentials):
+        from src.worker.jobs import execute_run
+
+        mock_credentials.dial_client.get_obo_credentials = mocker.AsyncMock(
+            side_effect=OboCredentialsError("no credentials", status_code=404, response_body={})
+        )
+        resolve = mocker.patch("src.worker.jobs.resolve_budget", new=mocker.AsyncMock())
+
+        with structlog.testing.capture_logs():
+            with pytest.raises(ScheduleRunError):
+                await execute_run(
+                    RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot(dial={"budget": "team-a"})
+                )
+
+        resolve.assert_not_called()
+
+
+class TestExecuteRunWithoutDial:
+    """Schedules stored without `dial` behave exactly as before (feature 046, US4)."""
+
+    async def test_no_budget_and_no_preference_lookups(self, mocker, mock_run_repo):
+        from src.worker.jobs import execute_run
+
+        budget_client = mocker.MagicMock()
+        budget_client.get_bucket = mocker.AsyncMock()
+        budget_client.get_user_preferences = mocker.AsyncMock()
+        mocker.patch("src.worker.budget.DialClient", return_value=budget_client)
+        seen_budget: list[str | None] = ["unset"]
+
+        async def fake_execute(ctx, credentials, properties, executor):
+            seen_budget[0] = ctx.resolved_budget
+            return _succeeded_outcome(mocker)
+
+        mocker.patch("src.worker.jobs.execute_with_policy", side_effect=fake_execute)
+        mocker.patch("src.worker.jobs.resolve_executor")
+
+        with structlog.testing.capture_logs():
+            await execute_run(RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot())
+
+        assert seen_budget == [None]
+        budget_client.get_bucket.assert_not_awaited()
+        budget_client.get_user_preferences.assert_not_awaited()
+
+
+class TestExecuteRunBudgetStageFailure:
+    """A failed preference lookup fails the run at stage `budget` (feature 046, US2)."""
+
+    @pytest.fixture
+    def failing_resolve(self, mocker):
+        return mocker.patch(
+            "src.worker.jobs.resolve_budget",
+            new=mocker.AsyncMock(
+                side_effect=BudgetResolutionError(
+                    "user preferences request failed with status 503", status_code=503, response_body="down"
+                )
+            ),
+        )
+
+    async def test_persists_budget_stage_error_and_skips_target(self, mocker, mock_run_repo, failing_resolve):
+        from src.worker.jobs import execute_run
+
+        resolve_exec = mocker.patch("src.worker.jobs.resolve_executor")
+        exec_with_policy = mocker.patch("src.worker.jobs.execute_with_policy")
+        persist_error = mocker.patch("src.worker.jobs._persist_error")
+
+        with structlog.testing.capture_logs() as logs:
+            with pytest.raises(ScheduleRunError) as excinfo:
+                await execute_run(RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot(dial={}))
+
+        assert str(excinfo.value) == "user preferences request failed with status 503"
+        mock_run_repo.mark_stage_error.assert_awaited_once()
+        run_error = mock_run_repo.mark_stage_error.call_args.args[1]
+        assert run_error.stage == "budget"
+        assert run_error.error_text == "user preferences request failed with status 503"
+        assert run_error.credentials_response is None
+        assert run_error.budget_response == {"status": 503, "body": "down"}
+        resolve_exec.assert_not_called()
+        exec_with_policy.assert_not_called()
+        persist_error.assert_not_called()
+        mock_run_repo.mark_error.assert_not_awaited()
+
+        failures = [log for log in logs if log.get("event") == "budget_resolve_failed"]
+        assert len(failures) == 1
+        assert failures[0]["log_level"] == "warning"
+        assert failures[0]["status_code"] == 503
+        assert failures[0]["run_id"] == "run-1"
+        assert failures[0]["schedule_id"] == SCHEDULE_ID
+        assert not [log for log in logs if log.get("event") == "budget_resolved"]
+
+
+class TestExecuteRunBudgetAudit:
+    """resolved_budget is persisted, logged and bound into the log context (feature 046, US3)."""
+
+    @staticmethod
+    def _patch_resolution(mocker, budget, source):
+        from src.worker.budget import BudgetResolution
+
+        return mocker.patch(
+            "src.worker.jobs.resolve_budget",
+            new=mocker.AsyncMock(return_value=BudgetResolution(budget=budget, source=source)),
+        )
+
+    async def test_persists_budget_before_execution(self, mocker, mock_run_repo):
+        from src.worker.budget import BudgetSource
+        from src.worker.jobs import execute_run
+
+        self._patch_resolution(mocker, "team-a", BudgetSource.SCHEDULE)
+        persisted_before_execute: list[bool] = []
+
+        async def fake_execute(ctx, credentials, properties, executor):
+            persisted_before_execute.append(mock_run_repo.set_resolved_budget.await_count == 1)
+            return _succeeded_outcome(mocker)
+
+        mocker.patch("src.worker.jobs.execute_with_policy", side_effect=fake_execute)
+        mocker.patch("src.worker.jobs.resolve_executor")
+
+        with structlog.testing.capture_logs():
+            await execute_run(RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot())
+
+        mock_run_repo.set_resolved_budget.assert_awaited_once_with("run-1", "team-a")
+        assert persisted_before_execute == [True]
+
+    async def test_no_persist_without_budget(self, mocker, mock_run_repo):
+        from src.worker.budget import BudgetSource
+        from src.worker.jobs import execute_run
+
+        self._patch_resolution(mocker, None, BudgetSource.NONE)
+        mocker.patch("src.worker.jobs.execute_with_policy", return_value=_succeeded_outcome(mocker))
+        mocker.patch("src.worker.jobs.resolve_executor")
+
+        with structlog.testing.capture_logs():
+            await execute_run(RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot())
+
+        mock_run_repo.set_resolved_budget.assert_not_awaited()
+
+    async def test_persist_failure_is_logged_and_run_continues(self, mocker, mock_run_repo):
+        from src.worker.budget import BudgetSource
+        from src.worker.jobs import execute_run
+
+        self._patch_resolution(mocker, "team-a", BudgetSource.SCHEDULE)
+        mock_run_repo.set_resolved_budget = mocker.AsyncMock(side_effect=RuntimeError("db down"))
+        exec_with_policy = mocker.patch("src.worker.jobs.execute_with_policy", return_value=_succeeded_outcome(mocker))
+        mocker.patch("src.worker.jobs.resolve_executor")
+
+        with structlog.testing.capture_logs() as logs:
+            await execute_run(RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot())
+
+        failures = [log for log in logs if log.get("event") == "resolved_budget_persist_failed"]
+        assert len(failures) == 1
+        assert failures[0]["log_level"] == "error"
+        exec_with_policy.assert_awaited_once()
+        mock_run_repo.mark_success.assert_awaited_once()
+
+    async def test_missing_run_record_is_logged(self, mocker, mock_run_repo):
+        from src.worker.budget import BudgetSource
+        from src.worker.jobs import execute_run
+
+        self._patch_resolution(mocker, "team-a", BudgetSource.SCHEDULE)
+        mock_run_repo.set_resolved_budget = mocker.AsyncMock(return_value=None)
+        mocker.patch("src.worker.jobs.execute_with_policy", return_value=_succeeded_outcome(mocker))
+        mocker.patch("src.worker.jobs.resolve_executor")
+
+        with structlog.testing.capture_logs() as logs:
+            await execute_run(RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot())
+
+        assert any(log.get("event") == "run_record_missing" for log in logs)
+
+    @pytest.mark.parametrize(
+        ("budget", "source"),
+        [("team-a", "schedule"), ("team-b", "user_preferences"), (None, "none")],
+    )
+    async def test_logs_budget_resolved_once_and_binds_context(self, mocker, mock_run_repo, budget, source):
+        from src.worker.budget import BudgetSource
+        from src.worker.jobs import execute_run
+
+        self._patch_resolution(mocker, budget, BudgetSource(source))
+        bound: list[object] = []
+
+        async def fake_execute(ctx, credentials, properties, executor):
+            bound.append(get_contextvars().get("resolved_budget", "missing"))
+            return _succeeded_outcome(mocker)
+
+        mocker.patch("src.worker.jobs.execute_with_policy", side_effect=fake_execute)
+        mocker.patch("src.worker.jobs.resolve_executor")
+
+        with structlog.testing.capture_logs() as logs:
+            await execute_run(RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot())
+
+        resolved = [log for log in logs if log.get("event") == "budget_resolved"]
+        assert len(resolved) == 1
+        assert resolved[0]["source"] == source
+        assert resolved[0]["log_level"] == "info"
+        assert bound == [budget]
+
+    async def test_scheduled_job_clears_budget_binding_afterwards(self, mocker, mock_run_repo):
+        from src.worker.budget import BudgetSource
+        from src.worker.jobs import execute_scheduled_job
+
+        self._patch_resolution(mocker, "team-a", BudgetSource.SCHEDULE)
+        mocker.patch("src.worker.jobs.execute_with_policy", return_value=_succeeded_outcome(mocker))
+        mocker.patch("src.worker.jobs.resolve_executor")
+
+        with structlog.testing.capture_logs():
+            await execute_scheduled_job(**_rest_snapshot())
+
+        assert "resolved_budget" not in get_contextvars()

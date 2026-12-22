@@ -4,7 +4,7 @@ from typing import Any, Protocol, TypeVar
 
 import httpx
 
-from src.lib.constants import SDK_AUTH_HEADERS, USER_AGENT_HEADER
+from src.lib.constants import DIAL_BUDGET_HEADER, SDK_AUTH_HEADERS, USER_AGENT_HEADER
 from src.lib.exceptions.errors import StreamIdleTimeoutError
 from src.lib.schemas.credentials import OboCredentials
 from src.lib.schemas.run import RunContext
@@ -55,6 +55,29 @@ def sdk_extra_headers(credentials: OboCredentials, properties: SchedulePropertie
         The sanitized caller headers.
     """
     return without_headers(properties.extra_headers, (USER_AGENT_HEADER, credentials.header_name, *SDK_AUTH_HEADERS))
+
+
+def build_target_headers(extra_headers: dict[str, str], resolved_budget: str | None) -> dict[str, str]:
+    """Apply the run's DIAL budget to a target request's headers.
+
+    Precedence, highest first: the owner's OBO header, then the resolved budget, then the schedule's
+    custom headers. When a budget is resolved, every header named like the budget header in any
+    letter case is dropped so exactly one is sent; without a budget, headers pass through unchanged.
+
+    Args:
+        extra_headers: Request headers, typically the output of ``http_request_headers`` or
+            ``sdk_extra_headers``; never mutated.
+        resolved_budget: The budget resolved for this run, or ``None`` for no budget.
+
+    Returns:
+        A new header dict.
+    """
+    if resolved_budget is None:
+        return dict(extra_headers)
+    budget_key = DIAL_BUDGET_HEADER.lower()
+    headers = {key: value for key, value in extra_headers.items() if key.lower() != budget_key}
+    headers[DIAL_BUDGET_HEADER] = resolved_budget
+    return headers
 
 
 def build_timeout(client: httpx.AsyncClient, read_seconds: float | None) -> httpx.Timeout | None:

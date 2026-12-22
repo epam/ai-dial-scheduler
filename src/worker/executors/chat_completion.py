@@ -13,7 +13,7 @@ from src.lib.utils.dial import strip_bearer_prefix
 from src.lib.utils.logging import logger
 from src.lib.utils.user_agent import get_user_agent
 from src.worker.clients import HttpClientProvider
-from src.worker.executors.base import build_timeout, iterate_with_idle_timeout, sdk_extra_headers
+from src.worker.executors.base import build_target_headers, build_timeout, iterate_with_idle_timeout, sdk_extra_headers
 
 
 class ChatCompletionExecutor:
@@ -42,7 +42,10 @@ class ChatCompletionExecutor:
             create_kwargs: dict[str, Any] = {
                 **properties.payload,
                 # DIAL Core and DIAL Admin group the call into the run's conversation session.
-                "extra_headers": with_conversation_id(sdk_extra_headers(credentials, properties), ctx.conversation_id),
+                "extra_headers": with_conversation_id(
+                    build_target_headers(sdk_extra_headers(credentials, properties), ctx.resolved_budget),
+                    ctx.conversation_id,
+                ),
             }
             create_kwargs.pop("stream", None)
             timeout = build_timeout(http_client, ctx.effective_timeout)
