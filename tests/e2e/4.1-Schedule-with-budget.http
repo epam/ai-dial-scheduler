@@ -244,6 +244,100 @@ Authorization: Bearer {{user_token}}
 
 
 ### ============================================================
+### SCHEDULED FIRE — the worker runs it, not run-now
+### A one-off date trigger 30 s ahead, so the run goes through APScheduler and the worker
+### process. dial: {} plus create_conversation takes the preference path and needs the owner's
+### bucket twice (budget + conversation location); the worker logs must show a single bucket
+### lookup. Needs the preference uploaded above.
+### ============================================================
+
+# @name create_scheduled_budget_schedule
+< {%
+  request.variables.set("fire_at", new Date(Date.now() + 30 * 1000).toISOString());
+%}
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Budget — scheduled fire",
+  "service_id": "{{service_id}}",
+  "trigger": {"date": "{{fire_at}}"},
+  "properties": {
+    "target_type": "chat_completion",
+    "url": "{{dial_url}}/openai/",
+    "payload": {
+      "messages": [{"role": "user", "content": "hello, how are you?"}],
+      "model": "gpt-4.1-mini-2025-04-14"
+    },
+    "api_version": "2025-01-01-preview",
+    "create_conversation": true,
+    "dial": {}
+  }
+}
+
+> {%
+  client.test("Created", function () {
+    client.assert(response.status === 201, "Expected 201, got " + response.status);
+  });
+  client.test("Fires at the requested time", function () {
+    client.assert(response.body["next_run_time"] !== null, "next_run_time is null — fire_at already passed?");
+  });
+  client.global.set("scheduled_schedule_id", response.body["id"]);
+  client.log("Schedule " + response.body["id"] + " fires at " + response.body["next_run_time"]);
+%}
+
+
+### Wait ~30 s after the create, then run this repeatedly until the run is terminal
+# @name list_scheduled_runs
+GET {{baseUrl}}/v1/schedules/{{scheduled_schedule_id}}/runs
+Authorization: Bearer {{user_token}}
+
+> {%
+  const runs = response.body["results"];
+  client.test("The scheduled fire created exactly one run", function () {
+    client.assert(runs.length === 1, "Found " + runs.length + " runs — not fired yet? re-run this request");
+  });
+  client.test("Reached a terminal status", function () {
+    client.assert(runs[0]["status"] !== "in_progress", "Still in_progress — re-run this request");
+  });
+  client.global.set("scheduled_run_id", runs[0]["id"]);
+%}
+
+
+###
+# @name get_scheduled_run
+GET {{baseUrl}}/v1/schedules/{{scheduled_schedule_id}}/runs/{{scheduled_run_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Run succeeded", function () {
+    client.assert(response.body["status"] === "success",
+      "status " + response.body["status"] + ", result " + JSON.stringify(response.body["result"]));
+  });
+  client.test("Preference budget recorded", function () {
+    client.assert(response.body["resolved_budget"] === "ORG/user-secondary",
+      "resolved_budget is " + response.body["resolved_budget"]);
+  });
+  client.test("Conversation created", function () {
+    client.assert(response.body["conversation_id"] !== null, "conversation_id is null");
+  });
+%}
+
+### WORKER LOGS — the log lines for this run (replace <schedule_id> with the id logged by the create step):
+###   docker compose logs worker --since 5m | grep <schedule_id>    (worker in docker)
+###   or search the console of a locally started worker for the same id
+### Expect, in order, all with the same run_id:
+###   run_start -> run_created -> credentials_fetch_start -> credentials_fetch_succeeded
+###   -> budget_resolved (source "user_preferences") -> conversation_id_resolved
+###   -> run_complete -> conversation_id_persisted
+### Every line after budget_resolved carries resolved_budget "ORG/user-secondary". No
+### budget_resolve_failed / conversation_id_resolve_failed. In Core's logs
+### (cd dial && docker compose logs core --since 5m) only ONE GET /v1/bucket appears for this
+### run, and the chat completion request carries X-DIAL-BUDGET: ORG/user-secondary.
+
+
+### ============================================================
 ### CLEANUP
 ### ============================================================
 
@@ -261,6 +355,18 @@ Authorization: Bearer {{user_token}}
 ###
 # @name delete_preference_schedule
 DELETE {{baseUrl}}/v1/schedules/{{pref_schedule_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Delete returns 204", function () {
+    client.assert(response.status === 204, "Expected 204, got " + response.status);
+  });
+%}
+
+
+###
+# @name delete_scheduled_budget_schedule
+DELETE {{baseUrl}}/v1/schedules/{{scheduled_schedule_id}}
 Authorization: Bearer {{user_token}}
 
 > {%

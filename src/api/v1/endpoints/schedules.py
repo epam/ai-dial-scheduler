@@ -367,6 +367,9 @@ async def run_schedule_now(
     conversation is created for chat completion schedules that opted into
     `properties.create_conversation`.
 
+    `conversation_id` and `resolved_budget` are always `null` in this response: the budget is
+    resolved by the run itself, so poll the run details to see which budget it was billed to.
+
     The run uses the schedule's stored definition exactly as a scheduled fire would; there is
     no request body and nothing can be overridden. The schedule's own timetable is untouched,
     so `next_run_time` does not move and the next scheduled fire still happens as planned.

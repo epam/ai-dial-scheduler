@@ -100,6 +100,8 @@ while mapping the spec onto the current code.
 - **Alternatives considered**:
   - Cache the bucket per owner. Rejected: YAGNI. Two lightweight GETs per opted-in run are within SC-006, and caching
     adds invalidation concerns.
+    Per-run caching is used instead (`RunContext.user_bucket`): a `dial: {}` run that also creates a conversation
+    would otherwise call `/v1/bucket` twice, exceeding SC-006, and a cache that lives only for one run cannot go stale.
   - Read the file with the service API key. Rejected: violates FR-011.
 
 ## R6. Error types and the `budget` failure stage

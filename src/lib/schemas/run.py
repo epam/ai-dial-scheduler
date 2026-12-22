@@ -47,6 +47,8 @@ class RunContext(BaseModel):
     case the conversation is still saved but the request carries no header.
     ``resolved_budget`` is set once per run by ``execute_run`` after budget resolution; executors
     read it to emit the DIAL budget header instead of reading ``properties.dial``.
+    ``user_bucket`` caches the owner's DIAL bucket for the run, so budget resolution and conversation
+    location share a single ``/v1/bucket`` lookup.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -61,6 +63,7 @@ class RunContext(BaseModel):
     conversation_id: str | None = None
     conversation_location: ConversationLocation | None = None
     resolved_budget: str | None = None
+    user_bucket: str | None = None
 
 
 class RunListItem(BaseModel):

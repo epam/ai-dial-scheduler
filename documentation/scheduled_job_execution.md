@@ -30,10 +30,12 @@ The run's DIAL budget is resolved once and reused by every attempt:
 - `properties.dial` without a budget — the owner's bucket (`GET /v1/bucket`) and then the user
   preferences file (`USER_PREFERENCES_PATH`) are read with the owner's OBO credentials, and
   `scheduler.budget` is used. A 404 or an unset value means no budget; an invalid value is ignored
-  with a `user_preferences_budget_invalid` warning.
+  with a `user_preferences_budget_invalid` warning. Both lookups together are bounded by
+  `BUDGET_RESOLUTION_TIMEOUT_SECONDS` (10 s). The bucket is cached for the run, so a later
+  conversation-location lookup does not call `/v1/bucket` again.
 
-Any other lookup failure (non-404 status, transport error, a body that is not a JSON object, or a
-failed bucket lookup) records the run as failed with `result.stage == "budget"` and
+Any other lookup failure (non-404 status, transport error, a body that is not a JSON object, a
+failed bucket lookup, or exceeding the timeout) records the run as failed with `result.stage == "budget"` and
 `result.budget_response == {"status": ..., "body": ...}`; the target action is never dispatched and
 the retry policy is not consumed.
 

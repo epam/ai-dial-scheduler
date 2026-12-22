@@ -65,8 +65,8 @@ class StreamIdleTimeoutError(ScheduleRunError):
     """
 
 
-class DialServiceError(SchedulerError):
-    """Raised when the DIAL service is unreachable or returns an unexpected non-2xx response.
+class DialResponseError(SchedulerError):
+    """Base for failures of a DIAL call that carry the DIAL response for diagnosis.
 
     Attributes:
         status_code: The DIAL HTTP status code, when the failure was an HTTP response.
@@ -80,7 +80,17 @@ class DialServiceError(SchedulerError):
         self.response_body = response_body
 
 
-class BudgetResolutionError(SchedulerError):
+class DialServiceError(DialResponseError):
+    """Raised when the DIAL service is unreachable or returns an unexpected non-2xx response.
+
+    Attributes:
+        status_code: The DIAL HTTP status code, when the failure was an HTTP response.
+            ``None`` for transport-level failures or when not recorded.
+        response_body: The DIAL response body (parsed JSON or raw text), when recorded.
+    """
+
+
+class BudgetResolutionError(DialResponseError):
     """Raised when a run's DIAL budget cannot be resolved from the owner's user preferences.
 
     Fails the run at stage ``budget`` before any target request is sent. Carries the DIAL
@@ -92,11 +102,6 @@ class BudgetResolutionError(SchedulerError):
         response_body: The DIAL response body (parsed JSON or raw text) describing the failure.
     """
 
-    def __init__(self, message: str, status_code: int | None = None, response_body: object = None) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.response_body = response_body
-
 
 class ConversationCreationError(SchedulerError):
     """Raised when a DIAL conversation cannot be created after a successful run.
@@ -107,7 +112,7 @@ class ConversationCreationError(SchedulerError):
     """
 
 
-class OboCredentialsError(SchedulerError):
+class OboCredentialsError(DialResponseError):
     """Raised when on-behalf-of credentials cannot be obtained for a schedule's owner.
 
     Carries the DIAL response (status code and body) so the worker can persist a
@@ -119,11 +124,6 @@ class OboCredentialsError(SchedulerError):
         response_body: The DIAL response body (parsed JSON or raw text) describing the
             failure. Never contains issued credentials.
     """
-
-    def __init__(self, message: str, status_code: int | None = None, response_body: object = None) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.response_body = response_body
 
 
 class SignInRequiredError(SchedulerError):

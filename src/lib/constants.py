@@ -30,6 +30,9 @@ MAX_CONVERSATION_ID_HEADER_BYTES = 4096
 # Bound on resolving a run's conversation location (bucket lookup) before the target request. It runs outside the
 # run's own timeout and retry policy, so a slow bucket endpoint must not delay every run by a full HTTP timeout.
 CONVERSATION_LOCATION_TIMEOUT_SECONDS = 10.0
+# Overall bound on resolving a run's DIAL budget (bucket + preferences lookups). Like the conversation location it runs
+# outside the run's own timeout, so two slow sequential GETs must not stall the run before its first attempt.
+BUDGET_RESOLUTION_TIMEOUT_SECONDS = 10.0
 # Auth headers the OpenAI SDK emits for AsyncAzureOpenAI (``api-key``; ``Authorization`` for AD tokens). A caller
 # copy in ``extra_headers`` would be sent alongside the OBO value and could override the run's identity.
 SDK_AUTH_HEADERS = ("api-key", "Authorization")

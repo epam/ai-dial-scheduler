@@ -564,6 +564,15 @@ class TestResolveConversationLocation:
         mock_dial.get_bucket.assert_awaited_once()
         assert mock_dial.get_bucket.call_args.args[0] is creds
 
+    async def test_bucket_cached_by_budget_resolution_is_reused(self, mock_dial):
+        ctx = make_ctx()
+        ctx.user_bucket = BUCKET
+
+        location = await resolve_conversation_location(ctx, make_creds(), make_properties())
+
+        assert location.bucket == BUCKET
+        mock_dial.get_bucket.assert_not_awaited()
+
     async def test_display_name_comes_from_the_run_context(self, mock_dial):
         location = await resolve_conversation_location(
             make_ctx(schedule_display_name="Щоденний звіт"), make_creds(), make_properties()

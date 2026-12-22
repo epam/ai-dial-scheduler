@@ -25,6 +25,7 @@ from src.lib.schemas.run import RunContext
 from src.lib.schemas.schedule import ScheduleProperties
 from src.lib.settings import get_settings
 from src.lib.utils.logging import logger
+from src.worker.bucket import get_run_bucket
 from src.worker.clients import HttpClientProvider
 
 
@@ -325,7 +326,7 @@ async def resolve_conversation_location(
         raise ConversationCreationError(f"schedule display name not loaded: {ctx.schedule_id}")
 
     client = DialClient(ctx.http_client or HttpClientProvider().client, get_settings().dial_url)
-    bucket = await client.get_bucket(credentials)
+    bucket = await get_run_bucket(ctx, client, credentials)
     location = ConversationLocation(
         deployment_id=deployment,
         bucket=bucket,

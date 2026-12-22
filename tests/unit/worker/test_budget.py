@@ -1,5 +1,7 @@
 """Unit tests for per-run DIAL budget resolution (feature 046)."""
 
+import asyncio
+
 import httpx
 from pydantic import SecretStr
 import pytest
@@ -15,6 +17,12 @@ from src.worker.budget import BudgetResolution, BudgetSource, resolve_budget
 
 CTX = RunContext(run_id="run-b-1", schedule_id="sched-b-1")
 CREDS = OboCredentials(header_name="Api-Key", header_value=SecretStr("obo-token"))
+
+
+@pytest.fixture(autouse=True)
+def _fresh_run_bucket():
+    """resolve_budget caches the bucket on the run context; start every test without one."""
+    CTX.user_bucket = None
 
 
 def make_properties(**kwargs) -> ScheduleProperties:
@@ -168,3 +176,34 @@ class TestResolveBudgetFromUserPreferences:
         await resolve_budget(CTX, CREDS, make_properties(dial=dial))
 
         dial_client_cls.assert_called_once_with(provider.return_value.client, "https://dial.example.com")
+
+    async def test_looked_up_bucket_is_cached_on_run_context(self, prefs_client, dial):
+        ctx = RunContext(run_id="run-b-1", schedule_id="sched-b-1")
+
+        await resolve_budget(ctx, CREDS, make_properties(dial=dial))
+
+        assert ctx.user_bucket == "bkt-1"
+
+    async def test_cached_bucket_is_reused_without_lookup(self, prefs_client, dial):
+        ctx = RunContext(run_id="run-b-1", schedule_id="sched-b-1", user_bucket="cached")
+
+        await resolve_budget(ctx, CREDS, make_properties(dial=dial))
+
+        prefs_client.get_bucket.assert_not_awaited()
+        prefs_client.get_user_preferences.assert_awaited_once_with(
+            CREDS, "/v1/files/cached/.client_data/.user-config.json"
+        )
+
+    async def test_slow_lookups_time_out_as_budget_resolution_error(self, prefs_client, mocker, dial):
+        mocker.patch("src.worker.budget.BUDGET_RESOLUTION_TIMEOUT_SECONDS", 0.01)
+
+        async def _hang(*_args):
+            await asyncio.sleep(10)
+
+        prefs_client.get_user_preferences.side_effect = _hang
+
+        with pytest.raises(BudgetResolutionError, match="timed out after 0.01s") as excinfo:
+            await resolve_budget(CTX, CREDS, make_properties(dial=dial))
+
+        assert excinfo.value.status_code is None
+        assert excinfo.value.response_body is None

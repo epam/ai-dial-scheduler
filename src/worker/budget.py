@@ -1,3 +1,4 @@
+import asyncio
 from enum import StrEnum
 from typing import Any
 from urllib.parse import quote
@@ -5,13 +6,18 @@ from urllib.parse import quote
 from pydantic import BaseModel
 
 from src.lib.clients.dial_client import DialClient
-from src.lib.constants import USER_PREFERENCES_BUDGET_KEY, USER_PREFERENCES_SCHEDULER_KEY
+from src.lib.constants import (
+    BUDGET_RESOLUTION_TIMEOUT_SECONDS,
+    USER_PREFERENCES_BUDGET_KEY,
+    USER_PREFERENCES_SCHEDULER_KEY,
+)
 from src.lib.exceptions.errors import BudgetResolutionError, DialServiceError
 from src.lib.schemas.credentials import OboCredentials
 from src.lib.schemas.run import RunContext
 from src.lib.schemas.schedule import ScheduleProperties, is_valid_budget
 from src.lib.settings import get_settings
 from src.lib.utils.logging import logger
+from src.worker.bucket import get_run_bucket
 from src.worker.clients import HttpClientProvider
 
 
@@ -46,8 +52,9 @@ async def resolve_budget(
     - No ``dial`` section: no budget, no I/O.
     - ``dial.budget`` set: that value, no I/O.
     - Otherwise the owner's DIAL user preference ``scheduler.budget`` is read with the owner's
-      credentials. A missing file or unset value means no budget; an invalid value is ignored
-      with a warning (the value itself is never logged).
+      credentials, bounded by ``BUDGET_RESOLUTION_TIMEOUT_SECONDS`` overall. The bucket is cached on
+      ``ctx`` so conversation location reuses it. A missing file or unset value means no budget; an
+      invalid value is ignored with a warning (the value itself is never logged).
 
     Args:
         ctx: The run's context; its ``http_client`` is used when set.
@@ -58,7 +65,8 @@ async def resolve_budget(
         The resolved budget and its source.
 
     Raises:
-        BudgetResolutionError: The bucket or preferences lookup failed for any other reason.
+        BudgetResolutionError: The bucket or preferences lookup failed for any other reason, or the
+            lookups exceeded ``BUDGET_RESOLUTION_TIMEOUT_SECONDS``.
     """
     dial = properties.dial
     if dial is None:
@@ -90,11 +98,14 @@ async def _read_user_preferences(ctx: RunContext, credentials: OboCredentials) -
     settings = get_settings()
     client = DialClient(ctx.http_client or HttpClientProvider().client, settings.dial_url)
     try:
-        bucket = await client.get_bucket(credentials)
-        path = settings.user_preferences_path.format(user_bucket=quote(bucket, safe=""))
-        return await client.get_user_preferences(credentials, path)
+        async with asyncio.timeout(BUDGET_RESOLUTION_TIMEOUT_SECONDS):
+            bucket = await get_run_bucket(ctx, client, credentials)
+            path = settings.user_preferences_path.format(user_bucket=quote(bucket, safe=""))
+            return await client.get_user_preferences(credentials, path)
     except DialServiceError as exc:
         raise BudgetResolutionError(str(exc), status_code=exc.status_code, response_body=exc.response_body) from exc
+    except TimeoutError as exc:
+        raise BudgetResolutionError(f"budget resolution timed out after {BUDGET_RESOLUTION_TIMEOUT_SECONDS}s") from exc
 
 
 def _warn_invalid(ctx: RunContext, value: object) -> None:
