@@ -15,6 +15,16 @@ Two callers produce runs, and both go through the same execution core
 Which client and default timeout a run uses is carried on its `RunContext`; everything below
 applies identically to both.
 
+# Target host check (runs first, before credentials)
+When `ALLOWED_TARGET_HOSTS` is non-empty, the run's target URL host (from the stored snapshot) must
+be on the list or be the `DIAL_URL` host. Otherwise the worker logs `target_host_blocked` (with
+`schedule_id`, `run_id`, `host`, `decision=blocked`, `reason=host_not_allowed`) and records the run
+as failed with `result.stage == "target_host"`. No request is made to DIAL or to the target, and
+the retry policy is not consulted. A `Host` entry in `extra_headers` is blocked the same way
+(`reason=host_header_override`), since it would route the call past the checked host. An empty
+list skips the check. The shared HTTP client never
+follows redirects, so a target cannot send a call on to another host.
+
 # Credential resolution (runs before dispatch)
 Before the target action is dispatched, the worker resolves per-user on-behalf-of (OBO)
 credentials for the schedule's owner (`created_by`) and `service_id` via DIAL. If this fails
@@ -59,7 +69,8 @@ that includes additional fields:
 - `run_id`: uuid4
 - `schedule_id`: str
 
-A failed job's persisted `result` carries `stage == "credentials"` when the failure happened
+A failed job's persisted `result` carries `stage == "target_host"` when the target host check
+blocked it, `stage == "credentials"` when the failure happened
 during credential resolution, or `stage == "budget"` when it happened during budget resolution
 (see above); it has no `stage` key when the failure happened during
 dispatch of the target action itself (the pre-existing behavior, subject to the schedule's retry

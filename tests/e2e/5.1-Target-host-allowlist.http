@@ -1,0 +1,476 @@
+### Variables
+@baseUrl = {{dial_url}}/v1/deployments/applications/{{app_id}}/route
+
+### Run 0-Init.http first: both sign-in decisions must already be recorded.
+###
+### This file has TWO PHASES because the run-time block needs a schedule stored before the
+### allowlist existed (the API refuses to create one afterwards):
+###
+###   PHASE 1 — start the scheduler api AND worker WITHOUT ALLOWED_TARGET_HOSTS (or empty).
+###             Run the PHASE 1 request only.
+###   PHASE 2 — restart the api AND worker with
+###               ALLOWED_TARGET_HOSTS="api.example.com, *.trusted.org"
+###             then run every request from PHASE 2 to the end of the file.
+###
+### No request here reaches api.example.com or *.trusted.org: the allowed schedules are created
+### only (they fire daily at 20:00 UTC; avoid running this file at that time), and the only run
+### triggered is the blocked one, which sends nothing.
+###
+### The DIAL host is always allowed, but it is compared with the scheduler's own DIAL_URL, which
+### can differ from {{dial_url}} here (localhost vs 127.0.0.1, docker host names). The DIAL case
+### therefore omits url and relies on the default, which is always the DIAL_URL host.
+
+
+### ============================================================
+### PHASE 1 (no allowlist) — store a schedule to a host that will later be disallowed
+### ============================================================
+
+# @name create_legacy_schedule
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Allowlist — legacy host",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "rest",
+    "method": "POST",
+    "url": "https://old.example.com/hook"
+  }
+}
+
+> {%
+  client.test("Created without an allowlist (any host accepted)", function () {
+    client.assert(response.status === 201,
+      "Expected 201, got " + response.status + " — is ALLOWED_TARGET_HOSTS still set? Restart without it.");
+  });
+  client.global.set("legacy_schedule_id", response.body["id"]);
+%}
+
+
+### ############################################################
+### PHASE 2 — restart api AND worker with:
+###   ALLOWED_TARGET_HOSTS="api.example.com, *.trusted.org"
+### Every request below expects the allowlist to be active.
+### ############################################################
+
+
+### ============================================================
+### CREATE — exact host is allowed
+### ============================================================
+
+# @name create_allowed_exact
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Allowlist — exact host",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "rest",
+    "method": "POST",
+    "url": "https://API.example.com:8443/hook"
+  }
+}
+
+> {%
+  client.test("Created (case and port are ignored)", function () {
+    client.assert(response.status === 201, "Expected 201, got " + response.status);
+  });
+  client.global.set("exact_schedule_id", response.body["id"]);
+  client.global.set("exact_updated_at", response.body["updated_at"]);
+%}
+
+
+### ============================================================
+### CREATE — wildcard matches a subdomain
+### ============================================================
+
+# @name create_allowed_wildcard
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Allowlist — wildcard host",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "sse",
+    "method": "GET",
+    "url": "https://a.svc.trusted.org/events"
+  }
+}
+
+> {%
+  client.test("Created", function () {
+    client.assert(response.status === 201, "Expected 201, got " + response.status);
+  });
+  client.global.set("wildcard_schedule_id", response.body["id"]);
+%}
+
+
+### ============================================================
+### CREATE — default DIAL url is always allowed
+### ============================================================
+
+# @name create_allowed_dial_default
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Allowlist — DIAL default",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "chat_completion",
+    "payload": {
+      "messages": [{"role": "user", "content": "hello, how are you?"}],
+      "model": "gpt-4.1-mini-2025-04-14"
+    },
+    "api_version": "2025-01-01-preview"
+  }
+}
+
+> {%
+  client.test("Created", function () {
+    client.assert(response.status === 201, "Expected 201, got " + response.status);
+  });
+  client.test("Default url filled in", function () {
+    client.assert(response.body["properties"]["url"].endsWith("/openai/"),
+      "url is " + response.body["properties"]["url"]);
+  });
+  client.global.set("dial_schedule_id", response.body["id"]);
+%}
+
+
+### ============================================================
+### CREATE — disallowed hosts are 422 at body.properties; nothing is stored
+### ============================================================
+
+# @name create_disallowed_host
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Allowlist — must not exist",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "rest",
+    "method": "POST",
+    "url": "https://evil.com/x"
+  }
+}
+
+> {%
+  client.test("Rejected with 422", function () {
+    client.assert(response.status === 422, "Expected 422, got " + response.status);
+  });
+  const detail = response.body["detail"][0];
+  client.test("Error located at body.properties", function () {
+    const loc = JSON.stringify(detail["loc"]);
+    client.assert(loc === JSON.stringify(["body", "properties"]), "loc was " + loc);
+  });
+  client.test("Message names the host", function () {
+    client.assert(detail["msg"].includes("properties.url host 'evil.com' is not allowed by ALLOWED_TARGET_HOSTS"),
+      "msg was " + detail["msg"]);
+  });
+  client.test("Message does not echo the allowlist", function () {
+    client.assert(!detail["msg"].includes("api.example.com") && !detail["msg"].includes("trusted.org"),
+      "msg leaks the allowlist: " + detail["msg"]);
+  });
+%}
+
+
+###
+# @name create_wildcard_apex
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Allowlist — must not exist",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "rest",
+    "method": "POST",
+    "url": "https://trusted.org/x"
+  }
+}
+
+> {%
+  client.test("Wildcard does not match the apex domain", function () {
+    client.assert(response.status === 422, "Expected 422, got " + response.status);
+  });
+%}
+
+
+###
+# @name create_metadata_ip
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Allowlist — must not exist",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "rest",
+    "method": "GET",
+    "url": "http://169.254.169.254/latest/meta-data"
+  }
+}
+
+> {%
+  client.test("Cloud metadata IP is rejected", function () {
+    client.assert(response.status === 422, "Expected 422, got " + response.status);
+  });
+%}
+
+
+###
+# @name create_numeric_shorthand
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Allowlist — must not exist",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "rest",
+    "method": "GET",
+    "url": "http://0x7f.0.0.1/"
+  }
+}
+
+> {%
+  client.test("Numeric host shorthand (resolves to loopback) is rejected", function () {
+    client.assert(response.status === 422, "Expected 422, got " + response.status);
+  });
+%}
+
+
+###
+# @name create_host_header_override
+POST {{baseUrl}}/v1/schedules/
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Allowlist — must not exist",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "rest",
+    "method": "POST",
+    "url": "https://api.example.com/hook",
+    "extra_headers": {"host": "internal.svc"}
+  }
+}
+
+> {%
+  client.test("Host header override is rejected with 422", function () {
+    client.assert(response.status === 422, "Expected 422, got " + response.status);
+  });
+  client.test("Message names the Host header", function () {
+    client.assert(response.body["detail"][0]["msg"].includes("'Host'"), "msg was " + response.body["detail"][0]["msg"]);
+  });
+%}
+
+
+###
+# @name list_rejected_schedules
+GET {{baseUrl}}/v1/schedules/?limit=200
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("No rejected schedule was stored", function () {
+    const found = response.body["results"].filter(s => s["display_name"] === "E2E Allowlist — must not exist");
+    client.assert(found.length === 0, "Found " + found.length + " stored rejected schedules");
+  });
+%}
+
+
+### ============================================================
+### UPDATE — moving an allowed schedule to a disallowed host is 422; schedule unchanged
+### ============================================================
+
+# @name update_to_disallowed_host
+PUT {{baseUrl}}/v1/schedules/{{exact_schedule_id}}
+Content-Type: application/json
+Authorization: Bearer {{user_token}}
+
+{
+  "display_name": "E2E Allowlist — exact host",
+  "service_id": "{{service_id}}",
+  "trigger": {"cron": {"fields": {"hour": 20, "minute": 0}}},
+  "properties": {
+    "target_type": "rest",
+    "method": "POST",
+    "url": "https://evil.com/x"
+  }
+}
+
+> {%
+  client.test("Rejected with 422", function () {
+    client.assert(response.status === 422, "Expected 422, got " + response.status);
+  });
+%}
+
+
+###
+# @name get_unchanged_schedule
+GET {{baseUrl}}/v1/schedules/{{exact_schedule_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Url unchanged", function () {
+    client.assert(response.body["properties"]["url"] === "https://API.example.com:8443/hook",
+      "url is " + response.body["properties"]["url"]);
+  });
+  client.test("updated_at unchanged", function () {
+    client.assert(response.body["updated_at"] === client.global.get("exact_updated_at"),
+      "updated_at moved to " + response.body["updated_at"]);
+  });
+%}
+
+
+### ============================================================
+### LEGACY SCHEDULE — still readable, but its runs are blocked
+### ============================================================
+
+# @name get_legacy_schedule
+GET {{baseUrl}}/v1/schedules/{{legacy_schedule_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Disallowed schedule is still readable", function () {
+    client.assert(response.status === 200, "Expected 200, got " + response.status + " — was PHASE 1 run?");
+  });
+%}
+
+
+###
+# @name run_legacy_schedule_now
+POST {{baseUrl}}/v1/schedules/{{legacy_schedule_id}}/run
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Accepted with 202 (the block happens in the run)", function () {
+    client.assert(response.status === 202, "Expected 202, got " + response.status);
+  });
+  client.global.set("legacy_run_id", response.body["id"]);
+%}
+
+
+### Run this request repeatedly until status is no longer in_progress (it is near-instant)
+# @name get_blocked_run
+GET {{baseUrl}}/v1/schedules/{{legacy_schedule_id}}/runs/{{legacy_run_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  const result = response.body["result"];
+  client.test("Run failed", function () {
+    client.assert(response.body["status"] === "error",
+      "status " + response.body["status"] + " — re-run if in_progress");
+  });
+  client.test("Failure stage is target_host", function () {
+    client.assert(result !== null && result["stage"] === "target_host", "result was " + JSON.stringify(result));
+  });
+  client.test("error_text names the host", function () {
+    client.assert(result["error_text"] === "target host 'old.example.com' is not allowed by ALLOWED_TARGET_HOSTS",
+      "error_text was " + result["error_text"]);
+  });
+  client.test("No credentials or budget lookup happened", function () {
+    client.assert(result["credentials_response"] === null && result["budget_response"] === null,
+      "result was " + JSON.stringify(result));
+    client.assert(response.body["resolved_budget"] === null, "resolved_budget is " + response.body["resolved_budget"]);
+  });
+%}
+
+
+###
+# @name list_blocked_runs
+GET {{baseUrl}}/v1/schedules/{{legacy_schedule_id}}/runs
+Authorization: Bearer {{user_token}}
+
+> {%
+  const run = response.body["results"].find(r => r["id"] === client.global.get("legacy_run_id"));
+  client.test("Runs list shows the block reason", function () {
+    client.assert(run !== undefined, "run not in list");
+    client.assert(run["error_text"] === "target host 'old.example.com' is not allowed by ALLOWED_TARGET_HOSTS",
+      "error_text was " + run["error_text"]);
+  });
+%}
+
+### API LOGS — the on-demand run executes in the api process. Search its console for the
+### legacy schedule id. Expect target_host_blocked (warning) with host "old.example.com",
+### decision "blocked", reason "host_not_allowed", then run_recorded_error — and NO
+### credentials_fetch_start / attempt_start for that run_id.
+###
+### MISCONFIGURATION (manual, not an HTTP request): start the api or worker with
+###   ALLOWED_TARGET_HOSTS="api.*.com"
+### Expect the process to exit at startup with
+###   ALLOWED_TARGET_HOSTS entry 'api.*.com' is invalid: ...
+
+
+### ============================================================
+### CLEANUP
+### ============================================================
+
+# @name delete_legacy_schedule
+DELETE {{baseUrl}}/v1/schedules/{{legacy_schedule_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Delete returns 204 for a disallowed schedule", function () {
+    client.assert(response.status === 204, "Expected 204, got " + response.status);
+  });
+%}
+
+
+###
+# @name delete_exact_schedule
+DELETE {{baseUrl}}/v1/schedules/{{exact_schedule_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Delete returns 204", function () {
+    client.assert(response.status === 204, "Expected 204, got " + response.status);
+  });
+%}
+
+
+###
+# @name delete_wildcard_schedule
+DELETE {{baseUrl}}/v1/schedules/{{wildcard_schedule_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Delete returns 204", function () {
+    client.assert(response.status === 204, "Expected 204, got " + response.status);
+  });
+%}
+
+
+###
+# @name delete_dial_schedule
+DELETE {{baseUrl}}/v1/schedules/{{dial_schedule_id}}
+Authorization: Bearer {{user_token}}
+
+> {%
+  client.test("Delete returns 204", function () {
+    client.assert(response.status === 204, "Expected 204, got " + response.status);
+  });
+%}

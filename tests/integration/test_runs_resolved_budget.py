@@ -97,6 +97,7 @@ def settings(mocker) -> None:
         dial_url=DIAL_URL,
         dial_api_key=mocker.MagicMock(get_secret_value=lambda: "svc-key"),
         user_preferences_path=DEFAULT_USER_PREFERENCES_PATH,
+        allowed_target_hosts=[],
     )
     mocker.patch("src.worker.jobs.get_settings", return_value=stub)
     mocker.patch("src.worker.budget.get_settings", return_value=stub)

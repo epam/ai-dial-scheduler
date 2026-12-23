@@ -54,3 +54,28 @@ class TestCreateHttpClient:
         assert bucket == "bkt"
         assert captured[0].headers.get_list("User-Agent") == [get_user_agent()]
         assert CONVERSATION_ID_HEADER not in captured[0].headers
+
+
+class TestCreateHttpClientRedirects:
+    """Targets must not be able to redirect a call past ALLOWED_TARGET_HOSTS (feature 047)."""
+
+    async def test_does_not_follow_redirects(self):
+        for config in (WorkerHttpSettings(), ApiHttpSettings()):
+            async with create_http_client(config) as client:
+                assert client.follow_redirects is False
+
+    async def test_redirect_response_is_returned_without_a_second_request(self):
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            if request.url.host == "api.example.com":
+                return httpx.Response(302, headers={"Location": "https://evil.com/"})
+            return httpx.Response(200)
+
+        async with create_http_client(WorkerHttpSettings()) as client:
+            client._transport = httpx.MockTransport(handler)
+            response = await client.get("https://api.example.com/x")
+
+        assert response.status_code == 302
+        assert seen == ["https://api.example.com/x"]

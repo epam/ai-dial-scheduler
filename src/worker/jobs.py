@@ -31,6 +31,7 @@ from src.lib.schemas.schedule import ScheduleProperties
 from src.lib.settings import get_settings
 from src.lib.utils.conversation_header import encode_header_value
 from src.lib.utils.logging import logger
+from src.lib.utils.target_hosts import describe_host, is_target_url_allowed, overrides_host
 from src.worker.budget import BudgetResolution, resolve_budget
 from src.worker.clients import HttpClientProvider
 from src.worker.conversation import (
@@ -308,6 +309,38 @@ async def _resolve_budget_or_fail(
         raise ScheduleRunError(str(exc), schedule_id=ctx.schedule_id, run_id=ctx.run_id) from exc
 
 
+async def _ensure_target_host_allowed(ctx: RunContext, properties: ScheduleProperties) -> None:
+    """Fail the run at stage ``target_host`` when ``ALLOWED_TARGET_HOSTS`` does not allow its target.
+
+    Runs before any outbound call (credentials included), so a blocked run contacts neither DIAL
+    nor the target, and the retry policy is never consulted. A ``Host`` header override is blocked
+    too while an allowlist is set, since it would route the call past the checked host. The
+    allowlist itself is not logged.
+    """
+    settings = get_settings()
+    host_allowed = is_target_url_allowed(properties.target_url, settings)
+    if host_allowed and not (settings.allowed_target_hosts and overrides_host(properties.extra_headers)):
+        return
+    host = describe_host(properties.target_url)
+    if host_allowed:
+        reason = "host_header_override"
+        error_text = "a 'Host' header override is not allowed by ALLOWED_TARGET_HOSTS"
+    else:
+        reason = "host_not_allowed"
+        error_text = f"target host '{host}' is not allowed by ALLOWED_TARGET_HOSTS"
+    logger.warning(
+        "target_host_blocked",
+        run_id=ctx.run_id,
+        schedule_id=ctx.schedule_id,
+        host=host,
+        decision="blocked",
+        reason=reason,
+    )
+    error = RunError(stage="target_host", error_text=error_text)
+    await _persist_stage_error(ctx.run_id, ctx.schedule_id, error)
+    raise ScheduleRunError(error.error_text, schedule_id=ctx.schedule_id, run_id=ctx.run_id)
+
+
 async def execute_scheduled_job(schedule_id: str, **kwargs: Any) -> None:
     with _tracer.start_as_current_span(f"job:schedule:{schedule_id}"):
         await _execute_scheduled_job_inner(schedule_id, **kwargs)
@@ -343,7 +376,8 @@ async def execute_run(ctx: RunContext, snapshot: dict[str, Any]) -> None:
 
     Shared by the worker's scheduled dispatch and the API's on-demand run endpoint, so both
     produce identical run records. The caller owns the ``in_progress`` row and decides which
-    HTTP client and default timeout the run uses (via ``ctx``); this function resolves the
+    HTTP client and default timeout the run uses (via ``ctx``); this function checks the target
+    host against ``ALLOWED_TARGET_HOSTS`` before any outbound call, resolves the
     owner's on-behalf-of credentials, resolves the run's DIAL budget once (reused by every
     attempt), dispatches the target under the schedule's timeout and
     retry policy, writes the terminal status/result, and — for opted-in chat completion
@@ -369,6 +403,7 @@ async def execute_run(ctx: RunContext, snapshot: dict[str, Any]) -> None:
             await _persist_error(run_id, schedule_id, str(err))
             raise err from exc
 
+        await _ensure_target_host_allowed(ctx, properties)
         credentials = await _resolve_credentials(ctx)
         resolution = await _resolve_budget_or_fail(ctx, credentials, properties)
         ctx.resolved_budget = resolution.budget

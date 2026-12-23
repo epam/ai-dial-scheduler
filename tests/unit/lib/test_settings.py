@@ -246,6 +246,49 @@ class TestWorkerHttpSettings:
         assert s.idle_timeout_seconds == 60.0
 
 
+class TestAllowedTargetHosts:
+    @pytest.fixture(autouse=True)
+    def required_env(self, monkeypatch):
+        monkeypatch.setenv("DIAL_URL", "https://dial.example.com")
+        monkeypatch.setenv("DIAL_API_KEY", "key")
+        monkeypatch.setenv("DB_PASSWORD", "pass")
+        monkeypatch.delenv("ALLOWED_TARGET_HOSTS", raising=False)
+
+    def test_defaults_to_empty_list(self):
+        assert Settings(_env_file=None).allowed_target_hosts == []
+
+    def test_empty_string_is_empty_list(self, monkeypatch):
+        monkeypatch.setenv("ALLOWED_TARGET_HOSTS", "")
+
+        assert Settings().allowed_target_hosts == []
+
+    def test_comma_separated_values_are_normalised(self, monkeypatch):
+        monkeypatch.setenv("ALLOWED_TARGET_HOSTS", "api.example.com, *.Trusted.org ,")
+
+        assert Settings().allowed_target_hosts == ["api.example.com", "*.trusted.org"]
+
+    def test_json_array_is_accepted(self, monkeypatch):
+        monkeypatch.setenv("ALLOWED_TARGET_HOSTS", '["api.example.com", "*.trusted.org"]')
+
+        assert Settings().allowed_target_hosts == ["api.example.com", "*.trusted.org"]
+
+    def test_malformed_entry_fails_naming_it(self, monkeypatch):
+        from pydantic import ValidationError
+
+        monkeypatch.setenv("ALLOWED_TARGET_HOSTS", "api.*.com")
+
+        with pytest.raises(ValidationError, match=r"api\.\*\.com"):
+            Settings()
+
+    def test_malformed_json_entry_fails_naming_it(self, monkeypatch):
+        from pydantic import ValidationError
+
+        monkeypatch.setenv("ALLOWED_TARGET_HOSTS", '["ok.com", "https://bad.com"]')
+
+        with pytest.raises(ValidationError, match="https://bad.com"):
+            Settings()
+
+
 class TestUserPreferencesPath:
     @pytest.fixture(autouse=True)
     def required_env(self, monkeypatch):

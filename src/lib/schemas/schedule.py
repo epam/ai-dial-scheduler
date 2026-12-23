@@ -26,6 +26,7 @@ from src.lib.constants import (
 )
 from src.lib.db.enums import HttpMethod, TargetType, TriggerType
 from src.lib.settings import get_settings
+from src.lib.utils.target_hosts import describe_host, is_target_url_allowed, overrides_host
 
 
 _HTTP_URL: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
@@ -224,7 +225,9 @@ class ScheduleProperties(BaseModel):
             "Target URL. Optional for `chat_completion` and `responses`: when omitted or null it "
             "defaults to the DIAL Core OpenAI-compatible base URL (`{dial_url}/openai/` and "
             "`{dial_url}/openai/v1` respectively), which is what DIAL deployments need. Required "
-            "for `rest` and `sse`, which have no default. The resolved value is stored and returned."
+            "for `rest` and `sse`, which have no default. The resolved value is stored and returned. "
+            "If the deployment sets `ALLOWED_TARGET_HOSTS`, the URL's host must be on that list or be "
+            "the DIAL host; otherwise the request is rejected with 422."
         ),
     )
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -391,6 +394,26 @@ class ScheduleRequest(BaseModel):
         """Accept only identifiers in the IANA timezone database, matched case-sensitively."""
         if v not in _known_timezones():
             raise ValueError(f"unknown timezone {v!r}; expected an IANA identifier such as 'Europe/Berlin'")
+        return v
+
+    @field_validator("properties")
+    @classmethod
+    def validate_target_host(cls, v: ScheduleProperties) -> ScheduleProperties:
+        """Reject a resolved target URL whose host ``ALLOWED_TARGET_HOSTS`` does not allow.
+
+        Lives here rather than on ``ScheduleProperties`` because the worker re-parses stored
+        snapshots with that model: a tightened allowlist must fail such runs with a dedicated
+        ``target_host`` error, not as invalid properties. The message never echoes the allowlist.
+        A ``Host`` header override is also rejected while an allowlist is set, since it would
+        route the call to a host other than the checked one.
+        """
+        settings = get_settings()
+        if not is_target_url_allowed(v.target_url, settings):
+            raise ValueError(
+                f"properties.url host '{describe_host(v.target_url)}' is not allowed by ALLOWED_TARGET_HOSTS"
+            )
+        if settings.allowed_target_hosts and overrides_host(v.extra_headers):
+            raise ValueError("properties.extra_headers must not set 'Host' when ALLOWED_TARGET_HOSTS is configured")
         return v
 
 

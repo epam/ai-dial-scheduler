@@ -9,6 +9,8 @@ def create_http_client(config: ApiHttpSettings | WorkerHttpSettings) -> httpx.As
     """Create the shared outbound HTTP client used for DIAL Core and schedule targets.
 
     Every request carries the scheduler ``User-Agent`` so its traffic can be filtered downstream.
+    Redirects are never followed, so a target cannot redirect a call to a host outside
+    ``ALLOWED_TARGET_HOSTS``.
 
     Args:
         config: Timeout and connection-pool settings of the owning process.
@@ -18,6 +20,7 @@ def create_http_client(config: ApiHttpSettings | WorkerHttpSettings) -> httpx.As
     """
     return httpx.AsyncClient(
         headers={USER_AGENT_HEADER: get_user_agent()},
+        follow_redirects=False,
         timeout=httpx.Timeout(
             connect=config.connect_timeout_seconds,
             read=config.read_timeout_seconds,

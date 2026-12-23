@@ -60,6 +60,7 @@ def mock_credentials(mocker):
             scheduler_app_id="dial_scheduler",
             dial_url="https://dial.example.com",
             dial_api_key=mocker.MagicMock(get_secret_value=lambda: "svc-key"),
+            allowed_target_hosts=[],
         ),
     )
     return mocker.MagicMock(schedule=schedule, schedule_repo=schedule_repo, dial_client=dial_client, creds=creds)
@@ -2176,3 +2177,128 @@ class TestExecuteRunBudgetAudit:
             await execute_scheduled_job(**_rest_snapshot())
 
         assert "resolved_budget" not in get_contextvars()
+
+
+class TestExecuteRunTargetHostBlocked:
+    """A run whose target host is not allowed fails before any outbound call (feature 047, US2)."""
+
+    BLOCKED_TEXT = "target host 'old.example.com' is not allowed by ALLOWED_TARGET_HOSTS"
+
+    @pytest.fixture(autouse=True)
+    def allowlist(self, mocker, mock_credentials):
+        settings = mocker.MagicMock(
+            scheduler_app_id="dial_scheduler",
+            dial_url="https://dial.example.com",
+            dial_api_key=mocker.MagicMock(get_secret_value=lambda: "svc-key"),
+            allowed_target_hosts=["api.example.com"],
+        )
+        mocker.patch("src.worker.jobs.get_settings", return_value=settings)
+        return settings
+
+    async def test_blocked_host_persists_target_host_error_and_sends_nothing(
+        self, mocker, mock_run_repo, mock_credentials
+    ):
+        from src.lib.schemas.credentials import RunError
+        from src.worker.jobs import execute_run
+
+        resolve = mocker.patch("src.worker.jobs.resolve_budget", new=mocker.AsyncMock())
+        resolve_exec = mocker.patch("src.worker.jobs.resolve_executor")
+        exec_with_policy = mocker.patch("src.worker.jobs.execute_with_policy")
+
+        with structlog.testing.capture_logs() as logs:
+            with pytest.raises(ScheduleRunError) as excinfo:
+                await execute_run(
+                    RunContext(run_id="run-1", schedule_id=SCHEDULE_ID),
+                    _rest_snapshot(url="https://old.example.com/x"),
+                )
+
+        assert str(excinfo.value) == self.BLOCKED_TEXT
+        mock_run_repo.mark_stage_error.assert_awaited_once()
+        assert mock_run_repo.mark_stage_error.call_args.args[1] == RunError(
+            stage="target_host", error_text=self.BLOCKED_TEXT
+        )
+        mock_run_repo.mark_error.assert_not_awaited()
+        mock_credentials.dial_client.get_obo_credentials.assert_not_awaited()
+        resolve.assert_not_awaited()
+        resolve_exec.assert_not_called()
+        exec_with_policy.assert_not_called()
+
+        blocked = [log for log in logs if log.get("event") == "target_host_blocked"]
+        assert len(blocked) == 1
+        assert blocked[0]["log_level"] == "warning"
+        assert blocked[0]["schedule_id"] == SCHEDULE_ID
+        assert blocked[0]["run_id"] == "run-1"
+        assert blocked[0]["host"] == "old.example.com"
+        assert blocked[0]["decision"] == "blocked"
+        assert blocked[0]["reason"] == "host_not_allowed"
+
+    async def test_allowed_host_proceeds_to_execution(self, mocker, mock_run_repo):
+        from src.worker.jobs import execute_run
+
+        exec_with_policy = mocker.patch("src.worker.jobs.execute_with_policy", return_value=_succeeded_outcome(mocker))
+
+        with structlog.testing.capture_logs() as logs:
+            await execute_run(
+                RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot(url="https://api.example.com/x")
+            )
+
+        exec_with_policy.assert_awaited_once()
+        mock_run_repo.mark_success.assert_awaited_once()
+        assert not [log for log in logs if log.get("event") == "target_host_blocked"]
+
+    async def test_blocked_host_with_retry_policy_makes_no_executor_call(self, mocker, mock_run_repo):
+        from src.worker.jobs import execute_run
+
+        executor = mocker.AsyncMock()
+        mocker.patch("src.worker.jobs.resolve_executor", return_value=executor)
+
+        with pytest.raises(ScheduleRunError):
+            await execute_run(
+                RunContext(run_id="run-1", schedule_id=SCHEDULE_ID),
+                _rest_snapshot(
+                    url="https://old.example.com/x", retry={"interval_sequence": [1], "retryable_errors": [500]}
+                ),
+            )
+
+        executor.execute.assert_not_awaited()
+
+    async def test_host_header_override_is_blocked(self, mocker, mock_run_repo, mock_credentials):
+        from src.worker.jobs import execute_run
+
+        exec_with_policy = mocker.patch("src.worker.jobs.execute_with_policy")
+
+        with structlog.testing.capture_logs() as logs:
+            with pytest.raises(ScheduleRunError):
+                await execute_run(
+                    RunContext(run_id="run-1", schedule_id=SCHEDULE_ID),
+                    _rest_snapshot(url="https://api.example.com/x", extra_headers={"Host": "internal.svc"}),
+                )
+
+        run_error = mock_run_repo.mark_stage_error.call_args.args[1]
+        assert run_error.stage == "target_host"
+        assert "Host" in run_error.error_text
+        mock_credentials.dial_client.get_obo_credentials.assert_not_awaited()
+        exec_with_policy.assert_not_called()
+        blocked = [log for log in logs if log.get("event") == "target_host_blocked"]
+        assert blocked[0]["reason"] == "host_header_override"
+
+    async def test_unparseable_host_is_recorded_as_target_host_stage(self, mocker, mock_run_repo):
+        from src.worker.jobs import execute_run
+
+        with pytest.raises(ScheduleRunError):
+            await execute_run(
+                RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot(url="https://\u2603.net/x")
+            )
+
+        assert mock_run_repo.mark_stage_error.call_args.args[1].stage == "target_host"
+        mock_run_repo.mark_error.assert_not_awaited()
+
+    async def test_unsplittable_url_still_recorded_as_target_host_stage(self, mocker, mock_run_repo):
+        from src.worker.jobs import execute_run
+
+        with pytest.raises(ScheduleRunError):
+            await execute_run(
+                RunContext(run_id="run-1", schedule_id=SCHEDULE_ID), _rest_snapshot(url="https://a\uff03@\u2603.net/")
+            )
+
+        assert mock_run_repo.mark_stage_error.call_args.args[1].stage == "target_host"

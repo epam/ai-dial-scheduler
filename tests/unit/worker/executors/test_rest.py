@@ -4,11 +4,13 @@ import pytest
 from structlog.contextvars import bind_contextvars, clear_contextvars
 import structlog.testing
 
+from src.lib.clients.http_client import create_http_client
 from src.lib.db.enums import HttpMethod, TargetType
 from src.lib.exceptions.errors import ScheduleRunError
 from src.lib.schemas.credentials import OboCredentials
 from src.lib.schemas.run import RunContext
 from src.lib.schemas.schedule import ScheduleProperties
+from src.lib.settings import WorkerHttpSettings
 from src.worker.executors.rest import RestExecutor
 
 
@@ -287,3 +289,22 @@ class TestRestExecutorBudgetHeader:
 
         headers = mock_client.request.call_args.kwargs["headers"]
         assert headers["X-DIAL-BUDGET"] == "manual"
+
+
+class TestRestExecutorRedirect:
+    async def test_redirect_fails_the_attempt_after_a_single_request(self):
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            return httpx.Response(302, headers={"Location": "https://evil.com/"})
+
+        async with create_http_client(WorkerHttpSettings()) as client:
+            client._transport = httpx.MockTransport(handler)
+            ctx = RunContext(run_id=RUN_ID, schedule_id=SCHEDULE_ID, http_client=client)
+
+            with pytest.raises(ScheduleRunError) as exc_info:
+                await RestExecutor().execute(ctx, CREDS, make_properties(url="https://api.example.com/x"))
+
+        assert exc_info.value.status_code == 302
+        assert seen == ["https://api.example.com/x"]

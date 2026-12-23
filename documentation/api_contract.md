@@ -148,6 +148,17 @@ value is rejected with `422` at `body.properties.dial.budget` and nothing is per
 responses return `dial` as stored (`null` or `{"budget": <value or null>}`); schedules created
 before this field have no `dial` key. See [properties.md](./properties.md).
 
+When the deployment sets `ALLOWED_TARGET_HOSTS` (see the README), the host of the resolved
+`properties.url` must be on that list or be the `DIAL_URL` host. Otherwise create and update are
+rejected with `422` at `body.properties`, with a message such as `properties.url host 'evil.com' is
+not allowed by ALLOWED_TARGET_HOSTS`; the message names the host only and never the configured
+list. Nothing is created, and on update the stored schedule and its job are unchanged. A
+`chat_completion` or `responses` schedule that omits `url` gets the DIAL default, which is always
+allowed. Get, list, pause, resume and delete keep working for schedules whose host is no longer
+allowed; their runs fail with the `target_host` stage described under Run Details. While the
+allowlist is set, `properties.extra_headers` must not contain `Host` (any letter case), since it
+would route the call to another host; such a request is rejected with `422` at `body.properties`.
+
 Creating a schedule for a `service_id` the caller is not currently signed in to is rejected with
 **403** before any row is written — see [Sign-In Status](#sign-in-status) below. This is a
 separate, earlier check than the run-time OBO failure described above: a **403** here means the
@@ -436,6 +447,11 @@ For a failed run, `result` distinguishes *why* it failed via a `stage` key:
   owner's DIAL user preferences could not be read (a status other than 404, a transport failure —
   `status` is then `null` —, a body that is not a JSON object, or a failed bucket lookup). The
   target endpoint was never called and no retries were attempted.
+- `{"stage": "target_host", "error_text": "target host 'evil.com' is not allowed by
+  ALLOWED_TARGET_HOSTS", "credentials_response": null, "budget_response": null}` — the schedule's
+  target host was not allowed by `ALLOWED_TARGET_HOSTS` when the run started. No request was sent
+  to DIAL or to the target, no retries were attempted, and `resolved_budget` and `conversation_id`
+  are `null`.
 - `{"error_text": "..."}` (no `stage` key) — the target request itself failed after credentials
   were successfully obtained; this is the pre-existing shape and follows the schedule's retry
   policy.

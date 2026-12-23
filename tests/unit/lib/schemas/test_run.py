@@ -254,3 +254,15 @@ class TestRunErrorBudgetStage:
 
         with pytest.raises(ValidationError):
             RunError(stage="other", error_text="x")
+
+
+class TestRunErrorTargetHostStage:
+    def test_accepts_target_host_stage(self):
+        from src.lib.schemas.credentials import RunError
+
+        assert RunError(stage="target_host", error_text="x").model_dump() == {
+            "stage": "target_host",
+            "error_text": "x",
+            "credentials_response": None,
+            "budget_response": None,
+        }
