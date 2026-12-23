@@ -10,7 +10,7 @@ concurrency:
 
 jobs:
   run_tests:
-    uses: epam/ai-dial-ci/.github/workflows/python_docker_pr.yml@00484ead5dc3904a787c5af8d0bdd8f4fdf087c1 # 4.13.2
+    uses: epam/ai-dial-ci/.github/workflows/python_docker_pr.yml@9cea3d3bd10f3e0407370fe305ad4ce4654f471a # 6.1.0
     with:
       python-package-manager: uv
       python-version: "3.14"
