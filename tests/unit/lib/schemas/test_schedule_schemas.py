@@ -1084,3 +1084,103 @@ class TestPreFeatureSnapshotCompatibility:
         }
 
         assert ScheduleProperties(**snapshot).dial is None
+
+
+class TestScheduleRequestTargetHost:
+    @pytest.fixture
+    def settings(self, mocker):
+        settings = mocker.patch("src.lib.schemas.schedule.get_settings").return_value
+        settings.dial_url = "https://core.dial/"
+        settings.allowed_target_hosts = ["api.example.com", "*.trusted.org"]
+        return settings
+
+    @staticmethod
+    def _request(properties: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "display_name": "Test Schedule",
+            "service_id": "dial-native",
+            "trigger": {"cron": {"fields": {"hour": 9}}},
+            "properties": properties,
+        }
+
+    @staticmethod
+    def _rest(url: str) -> dict[str, Any]:
+        return {"target_type": "rest", "method": "POST", "url": url}
+
+    @staticmethod
+    def _chat(**extra: Any) -> dict[str, Any]:
+        return {
+            "target_type": "chat_completion",
+            "payload": {"model": "gpt-4o"},
+            "api_version": "2025-01-01-preview",
+            **extra,
+        }
+
+    @pytest.mark.parametrize("url", ["https://api.example.com/hook", "https://svc.trusted.org/x"])
+    def test_allowed_host_validates(self, settings, url: str) -> None:
+        request = ScheduleRequest.model_validate(self._request(self._rest(url)))
+
+        assert request.properties.url == url
+
+    def test_default_dial_url_is_allowed(self, settings) -> None:
+        request = ScheduleRequest.model_validate(self._request(self._chat()))
+
+        assert request.properties.url == "https://core.dial/openai/"
+
+    def test_explicit_dial_origin_is_allowed(self, settings) -> None:
+        request = ScheduleRequest.model_validate(self._request(self._chat(url="https://core.dial:443/openai/")))
+
+        assert request.properties.url == "https://core.dial:443/openai/"
+
+    def test_dial_host_on_other_port_is_rejected(self, settings) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            ScheduleRequest.model_validate(self._request(self._chat(url="https://core.dial:8443/openai/")))
+
+        assert "properties.url host 'core.dial' is not allowed by ALLOWED_TARGET_HOSTS" in str(exc_info.value)
+
+    def test_disallowed_host_is_rejected_without_echoing_allowlist(self, settings) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            ScheduleRequest.model_validate(self._request(self._rest("https://evil.com/x")))
+
+        errors = exc_info.value.errors()
+        assert len(errors) == 1
+        assert errors[0]["loc"] == ("properties",)
+        assert "properties.url host 'evil.com' is not allowed by ALLOWED_TARGET_HOSTS" in errors[0]["msg"]
+        assert "api.example.com" not in errors[0]["msg"]
+        assert "trusted.org" not in errors[0]["msg"]
+
+    def test_schedule_properties_alone_never_applies_allowlist(self, settings) -> None:
+        props = ScheduleProperties.model_validate(self._rest("https://evil.com/x"))
+
+        assert props.url == "https://evil.com/x"
+
+    def test_empty_allowlist_allows_any_host(self, settings) -> None:
+        settings.allowed_target_hosts = []
+
+        request = ScheduleRequest.model_validate(self._request(self._rest("https://evil.com/x")))
+
+        assert request.properties.url == "https://evil.com/x"
+
+    def test_unparseable_host_is_rejected_with_422_shape(self, settings) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            ScheduleRequest.model_validate(self._request(self._rest("https://\u2603.net/x")))
+
+        assert exc_info.value.errors()[0]["loc"] == ("properties",)
+        assert "is not allowed by ALLOWED_TARGET_HOSTS" in exc_info.value.errors()[0]["msg"]
+
+    def test_host_header_override_is_rejected(self, settings) -> None:
+        props = {**self._rest("https://api.example.com/x"), "extra_headers": {"host": "internal.svc"}}
+
+        with pytest.raises(ValidationError) as exc_info:
+            ScheduleRequest.model_validate(self._request(props))
+
+        assert exc_info.value.errors()[0]["loc"] == ("properties",)
+        assert "Host" in exc_info.value.errors()[0]["msg"]
+
+    def test_host_header_allowed_without_allowlist(self, settings) -> None:
+        settings.allowed_target_hosts = []
+        props = {**self._rest("https://api.example.com/x"), "extra_headers": {"Host": "internal.svc"}}
+
+        request = ScheduleRequest.model_validate(self._request(props))
+
+        assert request.properties.extra_headers == {"Host": "internal.svc"}

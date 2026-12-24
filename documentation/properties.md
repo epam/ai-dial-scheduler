@@ -31,6 +31,10 @@ occur; it is not enforced by the database.
   DIAL deployment — typically `.../openai/` for a DIAL Core proxy or
   `.../openai/deployments/{name}` when pointing at a specific deployment. The model/deployment is
   not encoded in the URL path — it is supplied via `payload.model`.
+  If the deployment sets `ALLOWED_TARGET_HOSTS` (see the README), the URL's host must be on that
+  list or have the `DIAL_URL` origin (same scheme, host and port): create/update is rejected with 422 otherwise, and a stored
+  schedule whose host is no longer allowed fails each run with `result.stage == "target_host"`.
+  Redirects returned by a target are never followed.
 - `payload` — type: json. For chat completion and responses, the "stream" field is extracted if
   present, defaulting to false. When `stream` is true the executor uses the streaming SDK call and
   assembles the final result; otherwise (the default) it uses the non-streaming `.create()` call.

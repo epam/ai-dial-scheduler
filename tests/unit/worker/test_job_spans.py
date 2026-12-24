@@ -44,6 +44,7 @@ def mock_credentials(mocker):
             scheduler_app_id="dial_scheduler",
             dial_url="https://dial.example.com",
             dial_api_key=mocker.MagicMock(get_secret_value=lambda: "svc-key"),
+            allowed_target_hosts=[],
         ),
     )
 

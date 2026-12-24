@@ -26,6 +26,7 @@ from src.lib.constants import (
 )
 from src.lib.db.enums import HttpMethod, TargetType, TriggerType
 from src.lib.settings import get_settings
+from src.lib.utils.target_hosts import TargetRejectionReason, check_target
 
 
 _HTTP_URL: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
@@ -224,7 +225,9 @@ class ScheduleProperties(BaseModel):
             "Target URL. Optional for `chat_completion` and `responses`: when omitted or null it "
             "defaults to the DIAL Core OpenAI-compatible base URL (`{dial_url}/openai/` and "
             "`{dial_url}/openai/v1` respectively), which is what DIAL deployments need. Required "
-            "for `rest` and `sse`, which have no default. The resolved value is stored and returned."
+            "for `rest` and `sse`, which have no default. The resolved value is stored and returned. "
+            "If the deployment sets `ALLOWED_TARGET_HOSTS`, the URL's host must be on that list or be "
+            "the DIAL host; otherwise the request is rejected with 422."
         ),
     )
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -392,6 +395,23 @@ class ScheduleRequest(BaseModel):
         if v not in _known_timezones():
             raise ValueError(f"unknown timezone {v!r}; expected an IANA identifier such as 'Europe/Berlin'")
         return v
+
+    @field_validator("properties")
+    @classmethod
+    def validate_target_host(cls, v: ScheduleProperties) -> ScheduleProperties:
+        """Reject a resolved target URL whose host ``ALLOWED_TARGET_HOSTS`` does not allow.
+
+        Lives here rather than on ``ScheduleProperties`` because the worker re-parses stored
+        snapshots with that model: a tightened allowlist must fail such runs with a dedicated
+        ``target_host`` error, not as invalid properties. The message never echoes the allowlist.
+        The rules themselves live in ``check_target``, shared with the worker.
+        """
+        rejection = check_target(v, get_settings())
+        if rejection is None:
+            return v
+        if rejection.reason is TargetRejectionReason.HOST_HEADER_OVERRIDE:
+            raise ValueError("properties.extra_headers must not set 'Host' when ALLOWED_TARGET_HOSTS is configured")
+        raise ValueError(f"properties.url host '{rejection.host}' is not allowed by ALLOWED_TARGET_HOSTS")
 
 
 class ScheduleResponse(BaseModel):

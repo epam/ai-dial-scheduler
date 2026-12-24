@@ -1,11 +1,14 @@
 from functools import lru_cache
+import json
 import string
+from typing import Annotated
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from src.lib.constants import DEFAULT_USER_PREFERENCES_PATH
 from src.lib.db.enums import DbAuthMode, DbDriver
+from src.lib.utils.target_hosts import parse_host_entry
 
 
 ENV_FILE_MODEL_CONFIG = SettingsConfigDict(
@@ -150,10 +153,44 @@ class Settings(BaseSettings):
     worker_readiness_check_interval_seconds: float = 15.0
     client_channel_signin_timeout_seconds: float = 120.0
     user_preferences_path: str = DEFAULT_USER_PREFERENCES_PATH
+    allowed_target_hosts: Annotated[list[str], NoDecode] = []
 
     db: DatabaseSettings = Field(default_factory=DatabaseSettings)
     api_http: ApiHttpSettings = Field(default_factory=ApiHttpSettings)
     worker_http: WorkerHttpSettings = Field(default_factory=WorkerHttpSettings)
+
+    @field_validator("allowed_target_hosts", mode="before")
+    @classmethod
+    def split_allowed_target_hosts(cls, v: object) -> object:
+        """Accept ``ALLOWED_TARGET_HOSTS`` as a JSON array or a comma-separated string.
+
+        Surrounding whitespace is trimmed and empty items (such as a trailing comma) are dropped.
+        """
+        if isinstance(v, str):
+            stripped = v.strip()
+            items = json.loads(stripped) if stripped.startswith("[") else stripped.split(",")
+        else:
+            items = v
+        if not isinstance(items, list):
+            return items
+        stripped_items = [item.strip() if isinstance(item, str) else item for item in items]
+        return [item for item in stripped_items if item != ""]
+
+    @field_validator("allowed_target_hosts")
+    @classmethod
+    def validate_allowed_target_hosts(cls, v: list[str]) -> list[str]:
+        """Normalise every allowlist entry, failing startup on a malformed one.
+
+        Checked at startup so a typo stops the service at boot instead of silently blocking or
+        allowing targets. The error names the offending entry.
+        """
+        normalised = []
+        for entry in v:
+            try:
+                normalised.append(parse_host_entry(entry))
+            except ValueError as exc:
+                raise ValueError(f"ALLOWED_TARGET_HOSTS entry '{entry}' is invalid: {exc}") from exc
+        return normalised
 
     @field_validator("user_preferences_path")
     @classmethod
