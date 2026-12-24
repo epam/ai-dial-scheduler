@@ -3,6 +3,9 @@ from types import SimpleNamespace
 import pytest
 
 from src.lib.utils.target_hosts import (
+    TargetRejection,
+    TargetRejectionReason,
+    check_target,
     describe_host,
     is_target_url_allowed,
     overrides_host,
@@ -91,7 +94,8 @@ class TestIsTargetUrlAllowed:
             ("https://trusted.org/x", False),
             ("https://nottrusted.org/x", False),
             ("https://trusted.org.evil.net/x", False),
-            ("https://core.dial.local:8080/openai/", True),
+            ("https://core.dial.local/openai/", True),
+            ("https://core.dial.local:8080/openai/", False),
             ("http://169.254.169.254/latest", False),
         ],
     )
@@ -116,11 +120,35 @@ class TestIsTargetUrlAllowed:
         assert is_target_url_allowed("http://10.0.0.1/", settings) is False
         assert is_target_url_allowed("http://[::1]/", settings) is False
 
-    def test_dial_host_allowed_regardless_of_port_and_path(self):
+    def test_dial_origin_allowed_regardless_of_path(self):
         settings = _settings(["api.example.com"], dial_url="https://core.dial.local/some/path")
 
-        assert is_target_url_allowed("https://core.dial.local:8080/openai/", settings) is True
-        assert is_target_url_allowed("http://CORE.DIAL.LOCAL./x", settings) is True
+        assert is_target_url_allowed("https://core.dial.local/openai/", settings) is True
+        assert is_target_url_allowed("https://CORE.DIAL.LOCAL.:443/x", settings) is True
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://core.dial.local:8080/openai/",
+            "http://core.dial.local/x",
+            "http://core.dial.local:443/x",
+        ],
+    )
+    def test_dial_exemption_requires_same_scheme_and_port(self, url):
+        settings = _settings(["api.example.com"], dial_url="https://core.dial.local")
+
+        assert is_target_url_allowed(url, settings) is False
+
+    def test_dial_exemption_with_explicit_port(self):
+        settings = _settings(["api.example.com"], dial_url="http://core:8080")
+
+        assert is_target_url_allowed("http://core:8080/openai/", settings) is True
+        assert is_target_url_allowed("http://core:9464/metrics", settings) is False
+
+    def test_dial_host_listed_explicitly_allows_any_port(self):
+        settings = _settings(["core.dial.local"], dial_url="https://core.dial.local")
+
+        assert is_target_url_allowed("http://core.dial.local:9464/metrics", settings) is True
 
     def test_internationalised_entry_matches_unicode_url(self):
         settings = _settings(["bücher.de"])
@@ -182,3 +210,33 @@ class TestRound2Hardening:
 
     def test_describe_host_never_raises(self):
         assert isinstance(describe_host("https://a\uff03@\u2603.net/"), str)
+
+
+def _properties(url: str, headers: dict[str, str] | None = None) -> SimpleNamespace:
+    return SimpleNamespace(target_url=url, extra_headers=headers or {})
+
+
+class TestCheckTarget:
+    def test_allowed_target_returns_none(self):
+        assert check_target(_properties("https://api.example.com/x"), _settings(["api.example.com"])) is None
+
+    def test_host_not_allowed(self):
+        rejection = check_target(_properties("https://EVIL.com/x"), _settings(["api.example.com"]))
+
+        assert rejection == TargetRejection(TargetRejectionReason.HOST_NOT_ALLOWED, "evil.com")
+
+    def test_host_not_allowed_takes_precedence_over_host_header(self):
+        rejection = check_target(_properties("https://evil.com/x", {"Host": "a"}), _settings(["api.example.com"]))
+
+        assert rejection is not None
+        assert rejection.reason is TargetRejectionReason.HOST_NOT_ALLOWED
+
+    def test_host_header_override_rejected_with_allowlist(self):
+        rejection = check_target(
+            _properties("https://api.example.com/x", {"host": "internal.svc"}), _settings(["api.example.com"])
+        )
+
+        assert rejection == TargetRejection(TargetRejectionReason.HOST_HEADER_OVERRIDE, "api.example.com")
+
+    def test_empty_allowlist_allows_everything(self):
+        assert check_target(_properties("https://\u2603.net/x", {"Host": "internal.svc"}), _settings([])) is None

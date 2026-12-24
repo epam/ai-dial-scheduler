@@ -4,7 +4,7 @@ Applies to both the **API** and **worker** deployments. Set the same value on bo
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `ALLOWED_TARGET_HOSTS` | empty | No | Hosts that schedule targets may call. Given as a comma-separated list or a JSON array of exact hosts (`api.example.com`, `10.0.0.5`, `[::1]`) and leading wildcards (`*.example.com`, which matches any subdomain but not `example.com` itself). Empty means any host is allowed. The host of `DIAL_URL` is always allowed. Matching ignores case, port, scheme, and a trailing dot, and does not resolve DNS. A malformed entry stops the service at startup. |
+| `ALLOWED_TARGET_HOSTS` | empty | No | Hosts that schedule targets may call. Given as a comma-separated list or a JSON array of exact hosts (`api.example.com`, `10.0.0.5`, `[::1]`) and leading wildcards (`*.example.com`, which matches any subdomain but not `example.com` itself). Empty means any host is allowed. The `DIAL_URL` origin (scheme, host and port) is always allowed. Entries match the host only, ignoring case, port, scheme, and a trailing dot, and does not resolve DNS. A malformed entry stops the service at startup. |
 
 ## Examples
 
@@ -31,7 +31,8 @@ ALLOWED_TARGET_HOSTS=["api.example.com", "*.trusted.org"]
 | `https://trusted.org/x` | blocked |
 | `https://nottrusted.org/x` | blocked |
 | `https://trusted.org.evil.net/x` | blocked |
-| `https://core.dial.local:8080/openai/` | allowed (DIAL host) |
+| `https://core.dial.local/openai/` | allowed (DIAL origin) |
+| `https://core.dial.local:8080/openai/` | blocked (DIAL host, other port) |
 | `http://169.254.169.254/latest` | blocked |
 
 Hosts that are neither IP literals nor plain DNS names, or whose last label is numeric (`http://127.1/`, `http://0x7f.0.0.1/`, `http://127.0.0.0x1/`), are always blocked by a non-empty allowlist; use canonical IP entries instead. A `Host` header override in `extra_headers` is not allowed while the list is non-empty.

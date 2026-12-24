@@ -26,7 +26,7 @@ from src.lib.constants import (
 )
 from src.lib.db.enums import HttpMethod, TargetType, TriggerType
 from src.lib.settings import get_settings
-from src.lib.utils.target_hosts import describe_host, is_target_url_allowed, overrides_host
+from src.lib.utils.target_hosts import TargetRejectionReason, check_target
 
 
 _HTTP_URL: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
@@ -404,17 +404,14 @@ class ScheduleRequest(BaseModel):
         Lives here rather than on ``ScheduleProperties`` because the worker re-parses stored
         snapshots with that model: a tightened allowlist must fail such runs with a dedicated
         ``target_host`` error, not as invalid properties. The message never echoes the allowlist.
-        A ``Host`` header override is also rejected while an allowlist is set, since it would
-        route the call to a host other than the checked one.
+        The rules themselves live in ``check_target``, shared with the worker.
         """
-        settings = get_settings()
-        if not is_target_url_allowed(v.target_url, settings):
-            raise ValueError(
-                f"properties.url host '{describe_host(v.target_url)}' is not allowed by ALLOWED_TARGET_HOSTS"
-            )
-        if settings.allowed_target_hosts and overrides_host(v.extra_headers):
+        rejection = check_target(v, get_settings())
+        if rejection is None:
+            return v
+        if rejection.reason is TargetRejectionReason.HOST_HEADER_OVERRIDE:
             raise ValueError("properties.extra_headers must not set 'Host' when ALLOWED_TARGET_HOSTS is configured")
-        return v
+        raise ValueError(f"properties.url host '{rejection.host}' is not allowed by ALLOWED_TARGET_HOSTS")
 
 
 class ScheduleResponse(BaseModel):

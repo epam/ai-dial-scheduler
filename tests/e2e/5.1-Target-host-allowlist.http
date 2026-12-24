@@ -16,9 +16,9 @@
 ### only (they fire daily at 20:00 UTC; avoid running this file at that time), and the only run
 ### triggered is the blocked one, which sends nothing.
 ###
-### The DIAL host is always allowed, but it is compared with the scheduler's own DIAL_URL, which
+### The DIAL_URL origin (scheme, host and port) is always allowed, but it is compared with the scheduler's own DIAL_URL, which
 ### can differ from {{dial_url}} here (localhost vs 127.0.0.1, docker host names). The DIAL case
-### therefore omits url and relies on the default, which is always the DIAL_URL host.
+### therefore omits url and relies on the default, which is always the DIAL_URL origin.
 
 
 ### ============================================================

@@ -67,7 +67,7 @@ An operator upgrades the scheduler without setting `ALLOWED_TARGET_HOSTS`. Every
 - **Wildcard scope**: `*.example.com` matches subdomains at any depth (`a.example.com`, `a.b.example.com`) but not `example.com` itself, and not look-alike names such as `badexample.com` or `example.com.evil.net`. To allow the apex as well, list it separately.
 - **IP literal hosts** (IPv4, or bracketed IPv6): allowed only when the same IP is listed exactly. Wildcards never match IP addresses.
 - **Trailing dot**: a fully qualified host such as `api.example.com.` is treated the same as `api.example.com`.
-- **DIAL host**: the host of `DIAL_URL` is always allowed, whatever port or path the schedule URL uses, even when the allowlist is non-empty and does not mention it.
+- **DIAL origin**: a URL with the scheme, host and effective port of `DIAL_URL` is always allowed, whatever path it uses, even when the allowlist is non-empty and does not mention it.
 - **Invalid allowlist entries**: the service refuses to start, with an error naming the bad entry. Invalid entries include a scheme, path, or port; a bare `*`; a wildcard anywhere but the leftmost label (`api.*.com`); and an empty label. A misconfigured security control should fail loudly, not silently allow or block everything.
 - **Whitespace and empty items** in the list, such as trailing commas or spaces around entries, are ignored.
 - **Allowlist changes between create and run**: the worker check uses the configuration that is active when the call is made, so tightening the list takes effect for existing schedules at their next run.
@@ -81,8 +81,8 @@ An operator upgrades the scheduler without setting `ALLOWED_TARGET_HOSTS`. Every
 
 - **FR-001**: The system MUST provide an `ALLOWED_TARGET_HOSTS` configuration setting that holds a list of host entries. Each entry is either an exact host name or IP address, or a wildcard of the form `*.<domain>`.
 - **FR-002**: When `ALLOWED_TARGET_HOSTS` is unset or empty, the system MUST allow every target host, exactly as the current release does.
-- **FR-003**: When `ALLOWED_TARGET_HOSTS` is non-empty, a target URL MUST be allowed only if its host matches an exact entry, matches a wildcard entry, or equals the host of `DIAL_URL`.
-- **FR-004**: The host of `DIAL_URL` MUST always be allowed, even when it is not listed in `ALLOWED_TARGET_HOSTS`.
+- **FR-003**: When `ALLOWED_TARGET_HOSTS` is non-empty, a target URL MUST be allowed only if its host matches an exact entry, matches a wildcard entry, or has the origin (scheme, host and effective port) of `DIAL_URL`.
+- **FR-004**: The origin (scheme, host and effective port) of `DIAL_URL` MUST always be allowed, even when it is not listed in `ALLOWED_TARGET_HOSTS`.
 - **FR-005**: Host matching MUST be case-insensitive and ignore a trailing dot, port, scheme, path, and query.
 - **FR-006**: A wildcard entry `*.<domain>` MUST match any host that ends in `.<domain>`, at any subdomain depth. It MUST NOT match `<domain>` itself or any host where `<domain>` is not a whole-label suffix.
 - **FR-007**: When a schedule is created, the system MUST check its resolved target URL (including a default DIAL URL filled in for omitted URLs) against the allowlist. A disallowed URL MUST be rejected with a validation error, and the schedule MUST NOT be stored or registered.

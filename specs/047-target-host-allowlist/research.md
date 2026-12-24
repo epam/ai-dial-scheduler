@@ -47,7 +47,7 @@ All Technical Context unknowns are resolved below. Each entry lists the decision
 - **IP literals**: if the host parses as an `ipaddress.ip_address`, compare canonical forms (`::0001` == `::1`). Wildcards never match IPs.
 - **Exact entry**: equality after normalisation.
 - **Wildcard entry `*.d`**: `host.endswith("." + d)`. This matches any subdomain depth, never the apex `d` itself, and never a non-label suffix (`badd`), because the leading dot is part of the comparison.
-- **DIAL host**: the host of `DIAL_URL`, normalised the same way, is always allowed (FR-004). It is compared as a host only, so any port or path on either side is ignored.
+- **DIAL origin**: the origin of `DIAL_URL` (scheme, normalised host, effective port) is always allowed (FR-004). Paths are ignored, but the port is not: only one DIAL origin is ever needed, so the implicit exemption does not open other ports on the DIAL host (PR #36 review). Listing the DIAL host explicitly allows any port, like any other entry.
 - **Empty allowlist**: every host is allowed (FR-002). This is the first branch, so default deployments run none of the matching code.
 
 **Rationale**: `urllib.parse` does not IDNA-encode, and it parses some malformed authorities differently from httpx. If the checker and the client used different URL parsers, an attacker could find inputs the two read differently and get past the check. Using the client's own parser closes that gap.

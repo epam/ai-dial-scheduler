@@ -149,7 +149,7 @@ responses return `dial` as stored (`null` or `{"budget": <value or null>}`); sch
 before this field have no `dial` key. See [properties.md](./properties.md).
 
 When the deployment sets `ALLOWED_TARGET_HOSTS` (see the README), the host of the resolved
-`properties.url` must be on that list or be the `DIAL_URL` host. Otherwise create and update are
+`properties.url` must be on that list or have the `DIAL_URL` origin (same scheme, host and port). Otherwise create and update are
 rejected with `422` at `body.properties`, with a message such as `properties.url host 'evil.com' is
 not allowed by ALLOWED_TARGET_HOSTS`; the message names the host only and never the configured
 list. Nothing is created, and on update the stored schedule and its job are unchanged. A

@@ -7,6 +7,8 @@ resolver could read differently from a plain DNS name (numeric shorthands such a
 """
 
 from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
 import ipaddress
 import re
 from typing import TYPE_CHECKING
@@ -17,6 +19,7 @@ import idna
 
 
 if TYPE_CHECKING:
+    from src.lib.schemas.schedule import ScheduleProperties
     from src.lib.settings import Settings
 
 _WILDCARD_PREFIX = "*."
@@ -25,6 +28,27 @@ _LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 # WHATWG URL "ends in a number": resolvers read such a name as an IPv4 address.
 _NUMERIC_LABEL_RE = re.compile(r"^([0-9]+|0x[0-9a-f]*)$", re.IGNORECASE)
 _FORBIDDEN_FRAGMENTS = ("://", "/", "@", "%", "\\")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+class TargetRejectionReason(StrEnum):
+    """Why ``ALLOWED_TARGET_HOSTS`` rejects a schedule target."""
+
+    HOST_NOT_ALLOWED = "host_not_allowed"
+    HOST_HEADER_OVERRIDE = "host_header_override"
+
+
+@dataclass(frozen=True)
+class TargetRejection:
+    """A schedule target rejected by ``ALLOWED_TARGET_HOSTS``.
+
+    Attributes:
+        reason: The rule that rejected the target.
+        host: The target host for messages and logs (see ``describe_host``).
+    """
+
+    reason: TargetRejectionReason
+    host: str
 
 
 def _canonical_ip(host: str) -> str | None:
@@ -114,6 +138,13 @@ def target_host(url: str) -> str:
     return _canonical_ip(host) or host
 
 
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """Return ``(scheme, host, effective port)`` of ``url``; raises ``ValueError`` like ``target_host``."""
+    host = target_host(url)
+    parsed = httpx.URL(url)
+    return parsed.scheme, host, parsed.port or _DEFAULT_PORTS.get(parsed.scheme)
+
+
 def describe_host(url: str) -> str:
     """Return the host of ``url`` for error messages, even when the transport cannot parse it.
 
@@ -153,8 +184,9 @@ def is_target_url_allowed(url: str, settings: Settings) -> bool:
         settings: Provides ``allowed_target_hosts`` (normalised entries) and ``dial_url``.
 
     Returns:
-        ``True`` when the allowlist is empty, the host is the ``DIAL_URL`` host, or the host
-        matches an exact entry or a ``*.`` wildcard entry (subdomains only, never the apex or an IP).
+        ``True`` when the allowlist is empty, the URL has the ``DIAL_URL`` origin (scheme, host and
+        effective port), or the host matches an exact entry or a ``*.`` wildcard entry (subdomains
+        only, never the apex or an IP); regular entries allow any port.
         An unparseable host, or one that is neither an IP literal nor a plain DNS name, is never
         allowed by a non-empty allowlist.
     """
@@ -163,10 +195,10 @@ def is_target_url_allowed(url: str, settings: Settings) -> bool:
         return True
     try:
         host = target_host(url)
+        if _origin(url) == _origin(settings.dial_url):
+            return True
     except ValueError:
         return False
-    if host == target_host(settings.dial_url):
-        return True
     if _canonical_ip(host) is not None:
         return host in entries
     if not _is_dns_name(host):
@@ -178,3 +210,26 @@ def is_target_url_allowed(url: str, settings: Settings) -> bool:
         for entry in entries
         if entry.startswith(_WILDCARD_PREFIX)
     )
+
+
+def check_target(properties: ScheduleProperties, settings: Settings) -> TargetRejection | None:
+    """Apply every ``ALLOWED_TARGET_HOSTS`` rule to a schedule target.
+
+    The single source of the rules for both the API (create/update) and the worker (run time).
+    A ``Host`` header override is rejected while an allowlist is set, since it would route the
+    call to a host other than the checked one.
+
+    Args:
+        properties: The schedule properties; ``target_url`` and ``extra_headers`` are checked.
+        settings: Provides ``allowed_target_hosts`` and ``dial_url``.
+
+    Returns:
+        ``None`` when the target is allowed, else the rejection. With an empty allowlist no
+        host parsing is done.
+    """
+    url = properties.target_url
+    if not is_target_url_allowed(url, settings):
+        return TargetRejection(TargetRejectionReason.HOST_NOT_ALLOWED, describe_host(url))
+    if settings.allowed_target_hosts and overrides_host(properties.extra_headers):
+        return TargetRejection(TargetRejectionReason.HOST_HEADER_OVERRIDE, describe_host(url))
+    return None

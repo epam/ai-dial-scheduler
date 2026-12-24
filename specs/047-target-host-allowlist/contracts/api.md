@@ -31,7 +31,7 @@ Content-Type: application/json
 - While the allowlist is non-empty, a `Host` entry (any case) in `properties.extra_headers` is rejected the same way, with `msg` "properties.extra_headers must not set 'Host' when ALLOWED_TARGET_HOSTS is configured". At run time such a stored schedule fails with `stage: "target_host"` and `error_text` "a 'Host' header override is not allowed by ALLOWED_TARGET_HOSTS".
 - The MCP tools generated from these endpoints return the same error.
 
-**`properties.url` description** (OpenAPI and MCP tool schema) gains this sentence: "If the deployment sets `ALLOWED_TARGET_HOSTS`, the URL's host must be on that list or be the DIAL host; otherwise the request is rejected with 422."
+**`properties.url` description** (OpenAPI and MCP tool schema) gains this sentence: "If the deployment sets `ALLOWED_TARGET_HOSTS`, the URL's host must be on that list or have the DIAL Core origin (same scheme, host and port); otherwise the request is rejected with 422."
 
 ## 2. Run details / runs list: new failure stage
 

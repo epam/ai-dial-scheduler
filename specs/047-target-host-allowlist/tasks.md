@@ -49,7 +49,7 @@ description: "Task list for the Target Host Allowlist feature"
   - (d) `is_target_url_allowed(url, settings)` for every row of the matching table in `contracts/configuration.md`, built with `allowed_target_hosts=["api.example.com", "*.trusted.org"]` and `dial_url="https://core.dial.local"`.
   - (e) An empty allowlist allows `http://169.254.169.254/latest`.
   - (f) IP entries match canonical forms (`::1` entry allows `http://[0:0:0:0:0:0:0:1]/`). A wildcard never matches an IP host.
-  - (g) The DIAL host is allowed regardless of port or path (`https://core.dial.local:8080/openai/`).
+  - (g) The DIAL origin is allowed regardless of path (`https://core.dial.local/openai/`); the DIAL host on another port or scheme is not (`https://core.dial.local:8080/openai/`).
 
   Use a tiny stand-in object (for example `types.SimpleNamespace(allowed_target_hosts=[...], dial_url=...)`) for `settings`, so the tests do not depend on env vars.
 - [X] T003 [P] Extend `tests/unit/lib/test_settings.py` with a `TestAllowedTargetHosts` class, following the existing `monkeypatch.setenv` + `Settings()` style in that file:
@@ -103,7 +103,7 @@ description: "Task list for the Target Host Allowlist feature"
 ### Implementation for User Story 1
 
 - [X] T008 [US1] In `src/lib/schemas/schedule.py`, add `@field_validator("properties")` named `validate_target_host` to `ScheduleRequest` (makes T006 and T007 pass). It calls `is_target_url_allowed(v.target_url, get_settings())` and, when that returns false, raises `ValueError(f"properties.url host '{target_host(v.target_url)}' is not allowed by ALLOWED_TARGET_HOSTS")`. Add a short docstring explaining why it lives on `ScheduleRequest` and not on `ScheduleProperties` (the worker re-parses stored snapshots; see research R1). Do NOT touch the `ScheduleProperties.validate_url` validator.
-- [X] T009 [US1] In `src/lib/schemas/schedule.py`, append this sentence to the `ScheduleProperties.url` `Field(description=...)`: "If the deployment sets `ALLOWED_TARGET_HOSTS`, the URL's host must be on that list or be the DIAL host; otherwise the request is rejected with 422." (contracts/api.md §1). Check that no existing OpenAPI snapshot test breaks, or update it if one asserts the description.
+- [X] T009 [US1] In `src/lib/schemas/schedule.py`, append this sentence to the `ScheduleProperties.url` `Field(description=...)`: "If the deployment sets `ALLOWED_TARGET_HOSTS`, the URL's host must be on that list or have the DIAL Core origin (same scheme, host and port); otherwise the request is rejected with 422." (contracts/api.md §1). Check that no existing OpenAPI snapshot test breaks, or update it if one asserts the description.
 
 **Checkpoint**: US1 is fully functional. `uv run pytest tests/unit/lib/schemas tests/integration/test_target_host_allowlist.py` is green.
 

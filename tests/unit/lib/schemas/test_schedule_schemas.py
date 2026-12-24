@@ -1127,10 +1127,16 @@ class TestScheduleRequestTargetHost:
 
         assert request.properties.url == "https://core.dial/openai/"
 
-    def test_explicit_dial_host_with_port_is_allowed(self, settings) -> None:
-        request = ScheduleRequest.model_validate(self._request(self._chat(url="https://core.dial:8443/openai/")))
+    def test_explicit_dial_origin_is_allowed(self, settings) -> None:
+        request = ScheduleRequest.model_validate(self._request(self._chat(url="https://core.dial:443/openai/")))
 
-        assert request.properties.url == "https://core.dial:8443/openai/"
+        assert request.properties.url == "https://core.dial:443/openai/"
+
+    def test_dial_host_on_other_port_is_rejected(self, settings) -> None:
+        with pytest.raises(ValidationError) as exc_info:
+            ScheduleRequest.model_validate(self._request(self._chat(url="https://core.dial:8443/openai/")))
+
+        assert "properties.url host 'core.dial' is not allowed by ALLOWED_TARGET_HOSTS" in str(exc_info.value)
 
     def test_disallowed_host_is_rejected_without_echoing_allowlist(self, settings) -> None:
         with pytest.raises(ValidationError) as exc_info:

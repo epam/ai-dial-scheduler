@@ -17,7 +17,7 @@ applies identically to both.
 
 # Target host check (runs first, before credentials)
 When `ALLOWED_TARGET_HOSTS` is non-empty, the run's target URL host (from the stored snapshot) must
-be on the list or be the `DIAL_URL` host. Otherwise the worker logs `target_host_blocked` (with
+be on the list or have the `DIAL_URL` origin (same scheme, host and port). Otherwise the worker logs `target_host_blocked` (with
 `schedule_id`, `run_id`, `host`, `decision=blocked`, `reason=host_not_allowed`) and records the run
 as failed with `result.stage == "target_host"`. No request is made to DIAL or to the target, and
 the retry policy is not consulted. A `Host` entry in `extra_headers` is blocked the same way
